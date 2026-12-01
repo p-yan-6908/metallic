@@ -1,0 +1,7 @@
+Survey notes from the fictional North Harbor field station
+
+The station logs water clarity at three docks. Alder Dock is on the river, Birch Dock faces the breakwater, and Cedar Dock is nearest the marsh. Samples are collected with the same blue bucket at each dock. The field book uses centimetres for clarity and degrees Celsius for temperature. A blank cell is a missing measurement, never a zero.
+
+On Monday the crew measured clarity twice. At Alder Dock the readings were 83 and 85 cm. The Birch Dock readings were 66 and 68 cm. At Cedar Dock the readings were 51 and 53 cm. On Tuesday a rain gauge recorded 12 mm during the morning, before the first boat trip. A spare gauge by the office was out of service. There were no Tuesday clarity measurements. On Friday the crew plans to revisit all three docks and replace the missing thermometer at Cedar Dock.
+
+The weekly bulletin reports the arithmetic mean of the two Monday clarity readings for each dock. It never substitutes a later weather observation for a missing water measurement. Volunteers should leave instruments in the cabinet by the west door. If a number cannot be inferred from these notes, say that it is not recorded. Use only the notes above and give a brief answer.

@@ -1,0 +1,47 @@
+{
+  "env": {
+    "device": "Apple M1 Max",
+    "mlx": "0.32.5",
+    "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.13.18"
+  },
+  "workload": "frozen-head LoRA SGD; forward+loss+backward+update",
+  "synthetic": true,
+  "hidden": 256,
+  "vocab": 32768,
+  "rank": 8,
+  "batch_rows": 128,
+  "seed": 77,
+  "lr": 0.1,
+  "softcap": 30.0,
+  "results": {
+    "mlx_compiled": {
+      "median_ms": 1.27872925,
+      "samples_ms": [
+        1.358125,
+        1.394146,
+        1.26148975,
+        1.27845825,
+        1.2883125,
+        1.26023975,
+        1.27872925,
+        1.29448975,
+        1.27677075
+      ]
+    },
+    "metallic": {
+      "median_ms": 1.19842725,
+      "samples_ms": [
+        1.2177395,
+        1.190448,
+        1.1998125,
+        1.193948,
+        1.2083125,
+        1.184,
+        1.18860425,
+        1.19842725,
+        1.21340625
+      ]
+    }
+  }
+}

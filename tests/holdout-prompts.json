@@ -1,0 +1,5 @@
+{
+  "sql": "A SQLite table orders(customer_id, amount) contains one row per purchase. Write a query to find the three customers with the highest total amount, breaking ties by ID, then explain it.",
+  "explain": "What happens to ice when salt is sprinkled on it? Give a short everyday explanation and one practical example.",
+  "arithmetic": "A cyclist rides 45 km at 15 km/h and then 30 km at 20 km/h. What was the average speed over the whole trip? Show the steps."
+}

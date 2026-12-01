@@ -1,0 +1,73 @@
+{
+  "env": {
+    "device": "Apple M1 Max",
+    "mlx": "0.32.5",
+    "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.13.18"
+  },
+  "workload": "frozen-head LoRA SGD; forward+loss+backward+update",
+  "synthetic": true,
+  "hidden": 256,
+  "vocab": 200058,
+  "rank": 8,
+  "batch_rows": 128,
+  "seed": 77,
+  "lr": 0.1,
+  "softcap": 30.0,
+  "results": {
+    "mlx_compiled": {
+      "median_ms": 6.46871875,
+      "samples_ms": [
+        6.47097925,
+        6.46871875,
+        6.443698,
+        6.45336475,
+        6.45975,
+        6.46359375,
+        6.4852395,
+        6.46567725,
+        6.5682605,
+        6.54251025,
+        6.53696875
+      ]
+    },
+    "metallic": {
+      "median_ms": 5.6658645,
+      "samples_ms": [
+        5.6658645,
+        5.65558325,
+        5.6763125,
+        5.6503125,
+        5.645604,
+        5.68025,
+        5.65679175,
+        5.6706355,
+        5.65610425,
+        5.68338525,
+        5.67103125
+      ]
+    },
+    "fused_adapter": {
+      "median_ms": 5.517198,
+      "samples_ms": [
+        5.51129175,
+        5.52246875,
+        5.517198,
+        5.499927,
+        5.515604,
+        5.52378125,
+        5.4966875,
+        6.981,
+        5.5150105,
+        5.6346355,
+        5.565396
+      ]
+    }
+  },
+  "base_cache": {
+    "requested_mib": 0,
+    "required_bytes": 204859392,
+    "allocated_bytes": 0,
+    "build_ms": 0.0
+  }
+}

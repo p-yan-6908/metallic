@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metallic-m1"
+version = "0.1.0"
+description = "Measured M1 Max Metal kernels for MLX training and Inkling verification"
+requires-python = ">=3.10"
+dependencies = ["mlx>=0.32.5"]
+
+[project.optional-dependencies]
+inkling = ["mlx-dspark==0.21.4", "mlx-vlm==0.8.1"]
+
+[tool.setuptools]
+packages = ["metallic"]

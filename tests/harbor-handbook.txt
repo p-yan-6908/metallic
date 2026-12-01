@@ -1,0 +1,15 @@
+Survey notes from the fictional North Harbor field station
+
+The station logs water clarity at three docks. Alder Dock is on the river, Birch Dock faces the breakwater, and Cedar Dock is nearest the marsh. Samples are collected with the same blue bucket at each dock. The field book uses centimetres for clarity and degrees Celsius for temperature. A blank cell is a missing measurement, never a zero.
+
+On Monday the crew measured clarity twice. At Alder Dock the readings were 83 and 85 cm. The Birch Dock readings were 66 and 68 cm. At Cedar Dock the readings were 51 and 53 cm. On Tuesday a rain gauge recorded 12 mm during the morning, before the first boat trip. A spare gauge by the office was out of service. There were no Tuesday clarity measurements. On Friday the crew plans to revisit all three docks and replace the missing thermometer at Cedar Dock.
+
+The weekly bulletin reports the arithmetic mean of the two Monday clarity readings for each dock. It never substitutes a later weather observation for a missing water measurement. Volunteers should leave instruments in the cabinet by the west door. If a number cannot be inferred from these notes, say that it is not recorded. Use only the notes above and give a brief answer.
+
+Station handbook: how the weekly record is prepared
+
+A second volunteer transcribes the field book on Thursday. They compare the two entries for each dock before running the summary. If a unit is missing, its column is flagged for review. The original notebook remains in the wooden drawer. Only corrected copies go in the bulletin; spelling and formatting changes do not alter the measurements. Corrections include their date and the initials of the two readers. Empty weather cells are not filled using monthly averages.
+
+The outgoing crew leaves a sealed envelope next to the cabinet. It contains a fresh pencil, a map of the west path and a list of instrument serial numbers. Instrument serial numbers identify equipment, not sampling sites. The key is signed out at the desk and is returned before the launch leaves. The new bucket is identical in size to the spare bucket; both are marked at the same depth. Volunteers rinse the bucket in station water after returning from the docks.
+
+The bulletin uses dock names rather than notebook page numbers. At the end of each month a reader cross-checks the four weekly bulletins with the station log. The reader may report an inconsistency but cannot create a new observation. The office clock determines the mailing time, not the sample time. Keep these administrative details separate from the original water and weather observations.
