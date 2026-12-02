@@ -39,7 +39,7 @@ The first request can save one snapshot of **complete stock prefill chunks** (de
 
 On this M1 Max, a warmed 4,096-token prefix cut time to first token from **70.6 to 10.3 ms** on a random-weight BF16 Llama fixture, with identical generated IDs in all 21 paired requests. See [method and raw samples](RESEARCH.md#shared-prefix-inference). This skips repeated prefill, not the generation of new tokens.
 
-For long contexts where KV memory dominates, `generate` exposes MLX-LM's quantized KV cache (`--kv-bits 4` or `8`, `--kv-group-size 64`) defaulting `--quantized-kv-start` to **post-prefill** (`len(prompt)`), plus `--fused-kv-attn` to enable Metallic's compressed-domain Metal attention ([`metallic/qsdpa.py`](metallic/qsdpa.py), inspired by Flash-Decoding and Open-TQ-Metal). At 16K context on this M1 Max, `--kv-bits 4 --fused-kv-attn` keeps exact BF16 FlashAttention TTFT (`2.02 s`), cuts KV **3.56×**, and speeds up full-model decode **+17% over BF16** (`216 → 253 tok/s`) with 100% greedy token match; with `--quantized-kv-start 0 --fused-kv-attn`, strict memory-bounded prefill eliminates stock MLX-LM's score-matrix spike (**3.34× less peak memory**, `3.65 → 1.09 GiB`, below BF16's `1.25 GiB`) while decoding **+18% faster than BF16**. See [long-context KV and fused Q-SDPA measurements](RESEARCH.md#long-context-kv-cache-quantization-and-fused-compressed-domain-attention).
+For long contexts, `generate --kv-bits 4 --fused-kv-attn` keeps native attention during prefill, then uses a compressed KV cache for decode (`--kv-group-size` defaults to 64). Add `--quantized-kv-start 0` to save memory **during** prefill too. On a 16K-token, 16-layer Llama fixture on M1 Max, that memory-bounded mode cut time to first token from **3.89 s to 2.07 s** and peak memory from **3,653 to 1,095 MiB** versus stock 4-bit prefill. BF16 took 1.99 s and 1,251 MiB. For a four-token suffix attending to a 16K cache, the new attention kernel alone ran **5.76× faster** than Metallic’s previous fused prefill tile. [Method, raw samples and reproduction commands](RESEARCH.md#short-cached-chunks-and-register-resident-prefill).
 
 ### Choose or benchmark the loss backend
 
@@ -49,7 +49,7 @@ For long contexts where KV memory dominates, `generate` exposes MLX-LM's quantiz
 "$P" -m metallic.bench_loss --rows 512 --vocab 128256 151936 200058 --softcap 0
 "$P" -m metallic.bench_cce --mode both --tune both --rows 512 --dim 1024 --vocab 151936 --supervised-fraction 0.25
 "$P" -m metallic.bench_cce --base 4bit --rows 512 --dim 1024 --vocab 151936 --supervised-fraction 0.25
-"$P" -m metallic.bench_qsdpa
+"$P" -m metallic.bench_qsdpa --schedules
 "$P" -m metallic.bench_swiglu
 ```
 

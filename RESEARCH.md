@@ -94,10 +94,12 @@ Per [arXiv:2411.09009 §3.2](https://arxiv.org/abs/2411.09009), skipping the `DP
 
 Initial measurements ([stock KV samples](results/m1max-lm-kv.json)) exposed a major bottleneck in stock MLX-LM: quantizing KV **during** prefill (`quantized_kv_start < prompt_len`, including MLX-LM's default `5000` on prompts longer than 5K) leaves MLX's fused FlashAttention path and runs three unfused ops (`quantized_matmul` → `softmax` → `quantized_matmul`), materializing full `[B, H, L, S]` score/probability buffers. At 16K context, that nearly doubled TTFT (`1.99 → 3.89 s`) and tripled peak memory (`1.25 → 3.65 GiB`). Quantizing right **after** prefill (`quantized_kv_start = len(prompt)`) preserved FlashAttention TTFT (`1.999 s`) and peak memory (`1.25 GiB`) while cutting KV 3.56× (4-bit) / 6.40× (2-bit).
 
-Inspired by [Flash-Decoding](https://crfm.stanford.edu/2023/10/12/flashdecoding.html) (Dao et al., 2023) and [Open-TQ-Metal](https://arxiv.org/abs/2604.16957), [`metallic/qsdpa.py`](metallic/qsdpa.py) implements two hardware-MMA (`simdgroup_matrix<half, 8, 8>`) Metal kernels that operate directly on non-contiguous sliced `QuantizedKVCache` tensors (`ensure_row_contiguous=False`, vectorized `uint4`/`uint2` loads, 2/4/8-bit, group sizes 32/64/128, head dims 64/128/256) with zero `[B, H, L, S]` materialization:
+Inspired by [Flash-Decoding](https://crfm.stanford.edu/2023/10/12/flashdecoding.html) (Dao et al., 2023) and [Open-TQ-Metal](https://arxiv.org/abs/2604.16957), [`metallic/qsdpa.py`](metallic/qsdpa.py) originally used two hardware-MMA (`simdgroup_matrix<half, 8, 8>`) Metal kernels that operate directly on non-contiguous sliced `QuantizedKVCache` tensors (`ensure_row_contiguous=False`, vectorized `uint4`/`uint2` loads, 2/4/8-bit, group sizes 32/64/128, head dims 64/128/256) with zero `[B, H, L, S]` materialization:
 
 1. **GQA-packed Split-S Flash-Decoding (`L = 1`):** packs up to 8 query heads sharing a KV head into one 8×8 MMA tile with 4-way ILP `Q @ K^T` accumulators, splits sequence length across threadgroups to saturate M1 Max's 32 GPU cores, and merges splits with a 32-lane `float4` reduction.
 2. **Fused Quantized FlashAttention Prefill (`L >= 2`):** tiles queries (`BL = 32` for `D ∈ {64, 128}`, `BL = 16` for `D = 256`) against `BN = 32` key/value tiles with streaming `fast::exp2` softmax and named register accumulators (avoiding Apple Metal's array-indexed `simdgroup_matrix` stack spill, which doubled runtime before elimination).
+
+The following two tables are the original baselines. See [the updated schedules and timings](#short-cached-chunks-and-register-resident-prefill) for the current implementation.
 
 ### Isolated kernel benchmarks ([raw samples](results/m1max-qsdpa.json))
 
@@ -139,6 +141,32 @@ With `--kv-bits 4 --fused-kv-attn` (default post-prefill), generation keeps exac
 ```sh
 "$P" -m metallic.bench_qsdpa
 "$P" -m metallic.bench_lm_kv --include-fused --contexts 4096 8192 16384 --bits 8 4 --tokens 64 --trials 3
+```
+
+### Short cached chunks and register-resident prefill
+
+The useful unit of parallel work depends on the query length `L`, not just the cache length `S`:
+
+- **Short cached chunks** (e.g. a suffix or a block of proposed tokens): following [FlashInfer’s GQA query tiling](https://proceedings.mlsys.org/paper_files/paper/2025/file/dbf02b21d77409a2db30e56866a8ab3a-Paper-Conference.pdf#page=5), pack the query heads sharing a KV head **and their token positions** into eight-row MMA tiles. Each partition scans only part of KV. Each row masks its own future keys; treating the entire block as ordinary single-token decode would leak future tokens. Dispatch at `2 ≤ L ≤ 16`, `S ≥ 1024`, `D = 64 or 128`. Decode (`L = 1`) still uses split-KV; when there is just one partition, write the normalized output directly without partial buffers or a merge launch.
+- **Long prefill** (`L ≥ 128`, `D = 64 or 128`): following [FlashAttention-2’s sliced-Q partitioning](https://proceedings.iclr.cc/paper_files/paper/2024/file/98ed250b203d1ac6b24bbcf263e3d4a7-Paper-Conference.pdf#page=6), give each SIMD group eight complete query rows. Only dequantized K/V tiles cross threadgroup memory. Row maxima and sums take two lane shuffles each; probabilities feed the value MMA directly from registers. This halves the barriers per KV tile (four to two). A trial at `D = 256` was slower with this layout, so it and the unmeasured middle query lengths keep the cooperative prefill tile. Neither fused prefill path writes a full score matrix.
+
+**Attention latency** ([raw samples](results/m1max-qsdpa-schedules.json)): M1 Max, MLX 0.32.5, batch 1, BF16 queries, causal mask, group size 64. Nine shuffled, synchronized trials after warm-up; each short-query trial processes six distinct layers’ sliced KV caches and reports ms/layer. The “previous” arm is the retained cooperative prefill tile on the *same* tensors, not stock MLX.
+
+| KV | Hq/Hkv, D | L / S | Previous (ms) | New (ms) | Speedup | Stock Q (ms) |
+|---|---|---|---:|---:|---:|---:|
+| Q4 | 32/8, 128 | 2 / 16384 | 2.775 | 0.288 | 9.65× | 0.622 |
+| Q4 | 32/8, 128 | 4 / 16384 | 2.783 | 0.483 | 5.76× | 1.626 |
+| Q4 | 32/8, 128 | 8 / 16384 | 2.782 | 0.880 | 3.16× | 2.412 |
+| Q4 | 32/8, 128 | 16 / 16384 | 2.785 | 1.674 | 1.66× | 2.434 |
+| Q4 | 16/4, 64 | 2048 / 8192 | 18.284 | 10.446 | 1.75× | 23.350 |
+| Q4 | 32/8, 128 | 2048 / 2048 | 9.079 | 6.676 | 1.36× | 18.202 |
+| Q8 | 32/8, 128 | 2048 / 2048 | 8.825 | 7.286 | 1.21× | 18.015 |
+
+**Full generation** ([raw samples](results/m1max-lm-kv-schedules.json)): on the 16-layer random-weight Llama fixture, 16K prompt, 64 generated tokens, three interleaved trials, memory-bounded fused Q4 prefill (`--quantized-kv-start 0`) reached the first token in **2.067 s**, versus **3.888 s** for stock Q4 prefill and **1.989 s** for BF16. Peak MLX memory was **1,095 / 3,653 / 1,251 MiB**, respectively. The fused arm decoded at **262.5 tok/s** vs **226.4** for stock Q4. All three trials matched the BF16 greedy sequence. These are fixture timings and token checks, not a quality evaluation on a pretrained model.
+
+```sh
+"$P" -m metallic.bench_qsdpa --schedules --trials 9
+"$P" -m metallic.bench_lm_kv --include-fused --contexts 16384 --bits 4 --tokens 64 --trials 3
 ```
 
 ## Fused Metal SwiGLU activation

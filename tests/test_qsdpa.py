@@ -35,6 +35,18 @@ class QSDPATests(unittest.TestCase):
             (2, 8, 2, 40, 100, 256, 64, 4, 64, mx.bfloat16, "causal", True),
             (1, 8, 4, 25, 130, 256, 256, 4, 128, mx.bfloat16, "causal", True),
             (1, 8, 4, 5, 5, 256, 128, 4, 64, mx.bfloat16, "causal", True),
+            # Packed (G, L) rows: ragged tile, batch strides, and G > 8.
+            (2, 10, 2, 3, 1025, 1280, 128, 4, 64, mx.float16, "causal", True),
+            (1, 8, 8, 7, 1031, 1280, 64, 2, 32, mx.bfloat16, None, True),
+            (1, 24, 2, 16, 1024, 1280, 128, 8, 128, mx.bfloat16, "causal", True),
+            # Wide heads stay on cooperative prefill at both dispatch boundaries.
+            (1, 4, 2, 8, 1024, 1280, 256, 4, 128, mx.float16, "causal", True),
+            (1, 4, 2, 128, 131, 256, 256, 8, 64, mx.bfloat16, "causal", True),
+            # Sliced-Q: odd query and KV tail tiles, right-aligned and no mask.
+            (2, 6, 2, 129, 133, 256, 64, 8, 32, mx.float16, "causal", True),
+            (1, 8, 2, 129, 129, 256, 128, 4, 128, mx.bfloat16, "causal", True),
+            (1, 8, 2, 135, 291, 512, 128, 2, 64, mx.float16, None, True),
+            (1, 8, 2, 128, 33, 256, 64, 4, 64, mx.bfloat16, None, True),
         ]
         for cfg in cases:
             b, hq, hkv, l, s, cap_s, d, bits, gs, dtype, mask, tr_q = cfg
@@ -61,6 +73,26 @@ class QSDPATests(unittest.TestCase):
                 tol = 0.03 if dtype == mx.bfloat16 else 0.008
                 self.assertLessEqual(max_err, tol)
 
+    @unittest.skipUnless(mx.metal.is_available(), "Metal GPU required")
+    def test_packed_chunk_cannot_attend_to_future_suffix(self):
+        # The last three keys dominate. Random long-context inputs can hide an
+        # off-by-one causal error because each missed key usually has tiny mass.
+        dtype = mx.float16
+        q = mx.tile(mx.array([1, -1], dtype), (1, 3, 6, 64))[..., ::2].transpose(0, 2, 1, 3)
+        prefix = mx.zeros((1, 2, 1022, 64), dtype)
+        tail = mx.ones((1, 2, 3, 64), dtype)
+        k = mx.quantize(mx.concatenate([prefix, tail], axis=2), bits=4)
+        v = mx.quantize(mx.concatenate([prefix, tail * mx.array([1, 3, 7], dtype)[None, None, :, None]], axis=2), bits=4)
+        for mask in (None, "causal"):
+            opts = dict(scale=0.25, mask=mask, group_size=64, bits=4)
+            ref = _reference_qsdpa(q, k, v, **opts)
+            for splits in (1, None, 35):  # direct, automatic, last-key-only and empty partitions
+                with self.subTest(mask=mask, splits=splits):
+                    out = quantized_scaled_dot_product_attention(q, k, v, **opts, num_splits=splits)
+                    self.assertTrue(mx.allclose(out, ref, atol=0.006, rtol=0.002).item())
+            expected_first = 1.0 if mask else 11.0 / 3.0
+            self.assertAlmostEqual(ref[0, 0, 0, 0].item(), expected_first, delta=0.01)
+
     def test_unsupported_shapes_and_masks_fall_back_cleanly(self):
         mx.random.seed(9)
         # Unsupported head dim D=32 -> fallback matches reference exactly
@@ -85,6 +117,14 @@ class QSDPATests(unittest.TestCase):
         ref_m = _reference_qsdpa(q64, k64, v64, scale=64**-0.5, mask=custom_mask, group_size=64, bits=4)
         mx.eval(out_m, ref_m)
         self.assertTrue(mx.allclose(out_m, ref_m, atol=1e-5).item())
+
+        # A right-aligned causal mask with S < L has fully masked leading rows.
+        short_k = tuple(x[:, :, :2] for x in k64)
+        short_v = tuple(x[:, :, :2] for x in v64)
+        self.assertFalse(supports_fused_qsdpa(q64, short_k, short_v, "causal", 64, 4))
+        opts = dict(scale=0.125, mask="causal", group_size=64, bits=4)
+        out = quantized_scaled_dot_product_attention(q64, short_k, short_v, **opts)
+        self.assertTrue(mx.array_equal(out, _reference_qsdpa(q64, short_k, short_v, **opts)).item())
 
     @unittest.skipUnless(find_spec("mlx_lm") is not None and mx.metal.is_available(), "requires MLX-LM and Metal")
     def test_context_manager_nesting_and_restore_on_error(self):
@@ -124,19 +164,22 @@ class QSDPATests(unittest.TestCase):
         model.set_dtype(mx.bfloat16)
         model.eval()
         mx.eval(model.parameters())
-        prompt = mx.array([[1, 2, 3, 4, 5, 6, 7, 8]], mx.int32)
+        prompt = (mx.arange(1023, dtype=mx.int32) % 128)[None]
+        suffix = mx.array([[6, 7, 8]], mx.int32)
         nxt = mx.array([[9]], mx.int32)
 
         def run_once(fused):
             cache = [QuantizedKVCache(group_size=64, bits=4) for _ in model.layers]
             with use_fused_qsdpa(enabled=fused):
                 l_pre = model(prompt, cache=cache)
+                l_short = model(suffix, cache=cache)
                 l_dec = model(nxt, cache=cache)
-            mx.eval(l_pre, l_dec)
-            return l_pre, l_dec
+            mx.eval(l_pre, l_short, l_dec)
+            return l_pre, l_short, l_dec
 
-        p0, d0 = run_once(False)
-        p1, d1 = run_once(True)
+        p0, s0, d0 = run_once(False)
+        p1, s1, d1 = run_once(True)
+        self.assertTrue(mx.allclose(s0.astype(mx.float32), s1.astype(mx.float32), rtol=1e-2, atol=0.1).item())
         self.assertTrue(mx.allclose(p0.astype(mx.float32), p1.astype(mx.float32), rtol=1e-2, atol=0.1).item())
         self.assertTrue(mx.allclose(d0.astype(mx.float32), d1.astype(mx.float32), rtol=1e-2, atol=0.1).item())
         self.assertEqual(mx.argmax(d0[0, -1]).item(), mx.argmax(d1[0, -1]).item())

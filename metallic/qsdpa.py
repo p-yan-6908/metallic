@@ -1,23 +1,18 @@
-"""Fused compressed-domain quantized scaled dot-product attention for Apple Metal.
+"""Compressed-domain quantized scaled dot-product attention for Apple Metal.
 
-Implements two hardware-MMA (``simdgroup_matrix<half, 8, 8>``) Metal kernels
-inspired by Flash-Decoding (Dao et al., 2023) and Open-TQ-Metal
-(arXiv:2604.16957) that operate directly on MLX affine-quantized KV caches
-(2/4/8-bit, group sizes 32/64/128, head dims 64/128/256) without ever
-materializing the ``[B, H, L, S]`` score/probability tensors or dequantizing
-K/V to DRAM:
+The MMA kernels dequantize 2/4/8-bit affine KV tiles on chip and use online
+softmax: none writes dequantized KV or a [B, H, L, S] score matrix to DRAM.
 
-1. **GQA-packed Split-S Flash-Decoding (``L == 1``):** packs up to 8 query
-   heads sharing a KV head into one ``8 x 8`` MMA tile so quantized K and V
-   are loaded (vectorized ``uint4``/``uint2``) and dequantized once per KV
-   head, splits the sequence across threadgroups to saturate M1 Max's 32 GPU
-   cores, and merges partial log-sum-exp accumulators in a vectorized
-   32-lane ``float4`` reduction pass.
-2. **Fused Quantized FlashAttention Prefill (``L >= 2``):** tiles queries
-   (``BL = 32`` for ``D in {64, 128}``, ``BL = 16`` for ``D = 256``) against
-   ``BN = 32`` key/value blocks with streaming ``fast::exp2`` online softmax
-   and named register accumulators (avoiding Apple Metal stack spills),
-   reducing working attention memory from ``O(H * L * S)`` to ``O(1)``.
+* Decode and short cached chunks: pack (GQA head, query token) rows sharing a
+  KV head into one 8-row tile. Split the KV scan for parallelism, then merge
+  FP32 partials; a single partition writes the final result directly.
+* Long prefill at D=64/128: each SIMD group owns eight complete query rows.
+  Keep Q, scores, softmax and output fragments private; share only K/V tiles.
+* Other prefill (including D=256): split the matrix work across SIMD groups
+  and exchange scores via threadgroup memory to limit register pressure.
+
+See RESEARCH.md for the Flash-Decoding, FlashInfer and FlashAttention-2
+references, schedule boundaries and M1 Max measurements.
 """
 from contextlib import contextmanager
 from functools import lru_cache
@@ -36,21 +31,32 @@ _PATCH_DEPTH = 0
 _ORIG_MLX_LM_QSDPA = None
 
 
+# Shared addressing for sliced QuantizedKVCache views (strides are in elements).
+_KV_BASES = """
+    const device uint32_t* kw_base = kw + (size_t)b * kw_strides[0] + (size_t)hkv * kw_strides[1];
+    const device T* ks_base = ks + (size_t)b * ks_strides[0] + (size_t)hkv * ks_strides[1];
+    const device T* kb_base = kb + (size_t)b * kb_strides[0] + (size_t)hkv * kb_strides[1];
+    const device uint32_t* vw_base = vw + (size_t)b * vw_strides[0] + (size_t)hkv * vw_strides[1];
+    const device T* vs_base = vs + (size_t)b * vs_strides[0] + (size_t)hkv * vs_strides[1];
+    const device T* vb_base = vb + (size_t)b * vb_strides[0] + (size_t)hkv * vb_strides[1];
+    const size_t kw_s_str = (size_t)kw_strides[2];
+    const size_t ks_s_str = (size_t)ks_strides[2];
+    const size_t kb_s_str = (size_t)kb_strides[2];
+    const size_t vw_s_str = (size_t)vw_strides[2];
+    const size_t vs_s_str = (size_t)vs_strides[2];
+    const size_t vb_s_str = (size_t)vb_strides[2];
+"""
+
+
 def _vec_dequant_loop(
     bits: int,
     gs: int,
     d: int,
     n_threads: int,
-    w_base: str,
-    s_base: str,
-    b_base: str,
-    w_s_str: str,
-    s_s_str: str,
-    b_s_str: str,
-    s_start_expr: str,
-    valid_n_expr: str,
+    kv: str,
+    tile: str,
 ) -> str:
-    """Emit vectorized cooperative K or V dequant into ``KVs[32][D_PAD]``.
+    """Emit vectorized cooperative dequant for K or V into a 32-row half tile.
 
     Uses 128-bit ``uint4`` loads for 4-bit (32 vals/vec) and 8-bit (16 vals/vec),
     and 64-bit ``uint2`` loads for 2-bit (32 vals/vec). Every vector stays within
@@ -123,13 +129,13 @@ def _vec_dequant_loop(
         for (uint idx = tid; idx < {total_vecs}u; idx += {n_threads}u) {{
             const uint n = idx / {vecs_per_row}u;
             const uint v = idx - n * {vecs_per_row}u;
-            threadgroup half* dst = KVs + n * D_PAD + v * {vals_per_vec}u;
-            if (n < {valid_n_expr}) {{
-                const size_t s_abs = (size_t)({s_start_expr} + n);
+            threadgroup half* dst = {tile} + n * D_PAD + v * {vals_per_vec}u;
+            if (n < valid_n) {{
+                const size_t s_abs = (size_t)s0 + n;
                 const uint g = v / {vecs_per_group}u;
-                const half q_sc = half({s_base}[s_abs * {s_s_str} + g]);
-                const half q_bi = half({b_base}[s_abs * {b_s_str} + g]);
-                const device uint32_t* w_row = {w_base} + s_abs * {w_s_str};
+                const half q_sc = half({kv}s_base[s_abs * {kv}s_s_str + g]);
+                const half q_bi = half({kv}b_base[s_abs * {kv}b_s_str + g]);
+                const device uint32_t* w_row = {kv}w_base + s_abs * {kv}w_s_str;
                 {unpack}
             }} else {{
                 {zero_vec}
@@ -138,8 +144,8 @@ def _vec_dequant_loop(
 
 
 @lru_cache(maxsize=None)
-def _decode_split_kernel(d: int, bits: int, gs: int):
-    """Build GQA-packed Split-S Flash-Decoding Pass-1 kernel (4 simdgroups = 128 threads)."""
+def _decode_split_kernel(d: int, bits: int, gs: int, single_split: bool):
+    """Split KV across threadgroups; pack (query head, token) into 8-row MMA tiles."""
     bn = 32
     d_pad = d + 8
     d_tiles = d // 8
@@ -163,19 +169,27 @@ def _decode_split_kernel(d: int, bits: int, gs: int):
             simdgroup_multiply_accumulate(o{i}, pm, v0, o{i});
             simdgroup_multiply_accumulate(o{i + 1}, pm, v1, o{i + 1});"""
         )
-    o_stage = "\n".join(
-        f"    simdgroup_store(o{i}, ost + d_off + {i * 8}, D);"
-        for i in range(d_sg_tiles)
+    # With one partition the accumulator is already final. Normalize and cast
+    # once here rather than writing FP32 partials and launching a merge.
+    if single_split:
+        out_type, out_row = "T", "row"
+        norm = "(tg_l[mat_row] > 0.0f) ? 1.0f / tg_l[mat_row] : 0.0f"
+        store_ml = ""
+    else:
+        out_type, out_row, norm = "float", "(row * n_splits + split_idx)", "1.0f"
+        store_ml = """
+        if (tid < row_count) {
+            size_t ml_off = ((out_row0 + tid) * n_splits + split_idx) * 2u;
+            part_ml[ml_off] = tg_m[tid];
+            part_ml[ml_off + 1u] = tg_l[tid];
+        }"""
+    o_store = "\n".join(
+        f"        dst[{i * 8 + j}] = {out_type}(o{i}.thread_elements()[{j}] * norm);"
+        for i in range(d_sg_tiles) for j in range(2)
     )
 
-    deq_k = _vec_dequant_loop(
-        bits, gs, d, 128, "kw_base", "ks_base", "kb_base",
-        "kw_s_str", "ks_s_str", "kb_s_str", "s0", "valid_n",
-    )
-    deq_v = _vec_dequant_loop(
-        bits, gs, d, 128, "vw_base", "vs_base", "vb_base",
-        "vw_s_str", "vs_s_str", "vb_s_str", "s0", "valid_n",
-    )
+    deq_k = _vec_dequant_loop(bits, gs, d, 128, "k", "KVs")
+    deq_v = _vec_dequant_loop(bits, gs, d, 128, "v", "KVs")
 
     src = f"""
     constexpr uint BN = {bn};
@@ -196,16 +210,17 @@ def _decode_split_kernel(d: int, bits: int, gs: int):
     const uint Hkv = kw_shape[1];
     const uint S = kw_shape[2];
     const uint G = Hq / Hkv;
-    const uint g_groups = (G + 7u) >> 3;
-
-    const uint kv_bh = block_y / g_groups;
-    const uint gg = block_y - kv_bh * g_groups;
+    // At L=1 the compiler folds away all token indexing and masking. Otherwise
+    // consecutive rows are (head, token) in the same order as the final output.
+    const uint L = MULTI_TOKEN ? q_shape[2] : 1u;
+    const uint rows_per_kv = G * L;
+    const uint tiles_per_kv = (rows_per_kv + 7u) >> 3;
+    const uint kv_bh = block_y / tiles_per_kv;
     const uint b = kv_bh / Hkv;
     const uint hkv = kv_bh - b * Hkv;
-    const uint g0 = gg * 8u;
-    const uint g_cnt = min(8u, G - g0);
-    const uint hq0 = hkv * G + g0;
-    const uint bh_q0 = b * Hq + hq0;
+    const uint row0 = (block_y % tiles_per_kv) * 8u;
+    const uint row_count = min(8u, rows_per_kv - row0);
+    const size_t out_row0 = (size_t)kv_bh * rows_per_kv + row0;
 
     // Split S on BN=32 boundaries so every split except the last has full tiles.
     const uint total_tiles = (S + BN - 1u) / BN;
@@ -226,9 +241,11 @@ def _decode_split_kernel(d: int, bits: int, gs: int):
     for (uint idx = tid; idx < 8u * D; idx += 128u) {{
         uint r = idx / D;
         uint c = idx - r * D;
-        Qs[r * D_PAD + c] = (r < g_cnt)
-            ? half(float(q[q_b_off + (size_t)(hq0 + r) * q_h_str + (size_t)c * q_d_str]) * scale)
-            : half(0.0f);
+        const uint row = row0 + r;
+        const size_t q_off = q_b_off + (hkv * G + row / L) * q_h_str
+            + (size_t)(row % L) * q_strides[2];
+        Qs[r * D_PAD + c] = (r < row_count)
+            ? half(float(q[q_off + (size_t)c * q_d_str]) * scale) : half(0.0f);
     }}
     if (tid < 8u) {{
         tg_m[tid] = -INFINITY;
@@ -238,18 +255,7 @@ def _decode_split_kernel(d: int, bits: int, gs: int):
 
 {o_decls}
 
-    const device uint32_t* kw_base = kw + (size_t)b * kw_strides[0] + (size_t)hkv * kw_strides[1];
-    const device T* ks_base = ks + (size_t)b * ks_strides[0] + (size_t)hkv * ks_strides[1];
-    const device T* kb_base = kb + (size_t)b * kb_strides[0] + (size_t)hkv * kb_strides[1];
-    const device uint32_t* vw_base = vw + (size_t)b * vw_strides[0] + (size_t)hkv * vw_strides[1];
-    const device T* vs_base = vs + (size_t)b * vs_strides[0] + (size_t)hkv * vs_strides[1];
-    const device T* vb_base = vb + (size_t)b * vb_strides[0] + (size_t)hkv * vb_strides[1];
-    const size_t kw_s_str = (size_t)kw_strides[2];
-    const size_t ks_s_str = (size_t)ks_strides[2];
-    const size_t kb_s_str = (size_t)kb_strides[2];
-    const size_t vw_s_str = (size_t)vw_strides[2];
-    const size_t vs_s_str = (size_t)vs_strides[2];
-    const size_t vb_s_str = (size_t)vb_strides[2];
+{_KV_BASES}
 
     const uint mat_row = ((lane >> 4) << 2) | ((lane >> 1) & 3u);
     const uint d_off = sg * D_SG;
@@ -288,40 +294,28 @@ def _decode_split_kernel(d: int, bits: int, gs: int):
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         // 3. Softmax (Ss -> Ps) + Vectorized dequant V (-> KVs) in ONE barrier phase!
-        if (sg < g_cnt) {{
-            float val = (lane < valid_n) ? Ss[sg * 36u + lane] : -INFINITY;
-            float bm = simd_max(val);
-            float prev_m = tg_m[sg];
-            float new_m = max(prev_m, bm);
-            float alpha = (prev_m == -INFINITY) ? 0.0f : metal::fast::exp2(prev_m - new_m);
-            float p = (lane < valid_n && new_m != -INFINITY) ? metal::fast::exp2(val - new_m) : 0.0f;
-            float bl = simd_sum(p);
-            Ps[sg * 36u + lane] = half(p);
-            if (lane == 0u) {{
-                tg_m[sg] = new_m;
-                tg_l[sg] = fma(tg_l[sg], alpha, bl);
-                tg_alpha[sg] = alpha;
+        #pragma clang loop unroll(full)
+        for (uint i = 0; i < 2u; ++i) {{
+            const uint r = sg + 4u * i;
+            if (r < row_count) {{
+                // MLX causal masks are right-aligned in a cached chunk (S >= L).
+                const bool keep = lane < valid_n && (!CAUSAL || s0 + lane <= S - L + (row0 + r) % L);
+                float val = keep ? Ss[r * 36u + lane] : -INFINITY;
+                float bm = simd_max(val);
+                float prev_m = tg_m[r];
+                float new_m = max(prev_m, bm);
+                float alpha = (prev_m == -INFINITY) ? 0.0f : metal::fast::exp2(prev_m - new_m);
+                float p = (keep && new_m != -INFINITY) ? metal::fast::exp2(val - new_m) : 0.0f;
+                float bl = simd_sum(p);
+                Ps[r * 36u + lane] = half(p);
+                if (lane == 0u) {{
+                    tg_m[r] = new_m;
+                    tg_l[r] = fma(tg_l[r], alpha, bl);
+                    tg_alpha[r] = alpha;
+                }}
+            }} else {{
+                Ps[r * 36u + lane] = half(0);
             }}
-        }} else {{
-            Ps[sg * 36u + lane] = half(0);
-        }}
-        if (sg + 4u < g_cnt) {{
-            uint g2 = sg + 4u;
-            float val = (lane < valid_n) ? Ss[g2 * 36u + lane] : -INFINITY;
-            float bm = simd_max(val);
-            float prev_m = tg_m[g2];
-            float new_m = max(prev_m, bm);
-            float alpha = (prev_m == -INFINITY) ? 0.0f : metal::fast::exp2(prev_m - new_m);
-            float p = (lane < valid_n && new_m != -INFINITY) ? metal::fast::exp2(val - new_m) : 0.0f;
-            float bl = simd_sum(p);
-            Ps[g2 * 36u + lane] = half(p);
-            if (lane == 0u) {{
-                tg_m[g2] = new_m;
-                tg_l[g2] = fma(tg_l[g2], alpha, bl);
-                tg_alpha[g2] = alpha;
-            }}
-        }} else {{
-            Ps[(sg + 4u) * 36u + lane] = half(0);
         }}
 
         {deq_v}
@@ -343,25 +337,19 @@ def _decode_split_kernel(d: int, bits: int, gs: int):
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }}
 
-    // Stage o into KVs (8 * D * 4 <= 32 * D_PAD * 2 bytes for all D) for coalesced global write.
-    threadgroup float* ost = reinterpret_cast<threadgroup float*>(KVs);
-{o_stage}
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint e = tid; e < g_cnt * D; e += 128u) {{
-        uint g = e / D;
-        uint c = e - g * D;
-        part_o[((size_t)(bh_q0 + g) * n_splits + split_idx) * D + c] = ost[g * D + c];
+    if (mat_row < row_count) {{
+        const uint mat_col0 = ((lane & 1u) << 1) | ((lane & 8u) >> 1);
+        const size_t row = out_row0 + mat_row;
+        device {out_type}* dst = out + {out_row} * D + d_off + mat_col0;
+        const float norm = {norm};
+{o_store}
     }}
-    if (tid < g_cnt) {{
-        size_t ml_off = ((size_t)(bh_q0 + tid) * n_splits + split_idx) * 2u;
-        part_ml[ml_off] = tg_m[tid];
-        part_ml[ml_off + 1u] = tg_l[tid];
-    }}
+    {store_ml}
     """
     return mx.fast.metal_kernel(
-        name=f"qsdpa_dec_d{d}_b{bits}_g{gs}",
+        name=f"qsdpa_dec_d{d}_b{bits}_g{gs}_{'direct' if single_split else 'split'}",
         input_names=["q", "kw", "ks", "kb", "vw", "vs", "vb", "params"],
-        output_names=["part_o", "part_ml"],
+        output_names=["out"] if single_split else ["out", "part_ml"],
         source=src,
         ensure_row_contiguous=False,
     )
@@ -522,14 +510,8 @@ def _prefill_kernel(d: int, bits: int, gs: int):
         for i in range(d_sg_tiles)
     )
 
-    deq_k = _vec_dequant_loop(
-        bits, gs, d, n_threads, "kw_base", "ks_base", "kb_base",
-        "kw_s_str", "ks_s_str", "kb_s_str", "s0", "valid_n",
-    )
-    deq_v = _vec_dequant_loop(
-        bits, gs, d, n_threads, "vw_base", "vs_base", "vb_base",
-        "vw_s_str", "vs_s_str", "vb_s_str", "s0", "valid_n",
-    )
+    deq_k = _vec_dequant_loop(bits, gs, d, n_threads, "k", "KVs")
+    deq_v = _vec_dequant_loop(bits, gs, d, n_threads, "v", "KVs")
 
     src = f"""
     constexpr uint BL = {bl};
@@ -591,18 +573,7 @@ def _prefill_kernel(d: int, bits: int, gs: int):
     }}
 {o_decls}
 
-    const device uint32_t* kw_base = kw + (size_t)b * kw_strides[0] + (size_t)hkv * kw_strides[1];
-    const device T* ks_base = ks + (size_t)b * ks_strides[0] + (size_t)hkv * ks_strides[1];
-    const device T* kb_base = kb + (size_t)b * kb_strides[0] + (size_t)hkv * kb_strides[1];
-    const device uint32_t* vw_base = vw + (size_t)b * vw_strides[0] + (size_t)hkv * vw_strides[1];
-    const device T* vs_base = vs + (size_t)b * vs_strides[0] + (size_t)hkv * vs_strides[1];
-    const device T* vb_base = vb + (size_t)b * vb_strides[0] + (size_t)hkv * vb_strides[1];
-    const size_t kw_s_str = (size_t)kw_strides[2];
-    const size_t ks_s_str = (size_t)ks_strides[2];
-    const size_t kb_s_str = (size_t)kb_strides[2];
-    const size_t vw_s_str = (size_t)vw_strides[2];
-    const size_t vs_s_str = (size_t)vs_strides[2];
-    const size_t vb_s_str = (size_t)vb_strides[2];
+{_KV_BASES}
 
     const uint mat_row = ((lane >> 4) << 2) | ((lane >> 1) & 3u);
     const uint mat_col0 = ((lane & 1u) << 1) | ((lane & 8u) >> 1);
@@ -696,12 +667,115 @@ def _prefill_kernel(d: int, bits: int, gs: int):
     ), bl, n_threads
 
 
-def _choose_decode_splits(b: int, hkv: int, g_groups: int, seq_len: int) -> int:
+@lru_cache(maxsize=None)
+def _sliced_q_prefill_kernel(d: int, bits: int, gs: int):
+    """FlashAttention-2 sliced-Q: one SIMD group owns eight complete query rows."""
+    if d not in (64, 128):
+        raise ValueError("sliced-Q requires D=64 or 128 to fit both KV tiles on chip")
+    bl = 32
+    n_threads = 128  # four SIMD groups; four 8x8 score fragments per group
+    dt = range(d // 8)
+    st = range(4)
+    # Emit named MMA fragments so Q and the persistent output stay in registers.
+    q_load = "\n".join(f"""
+    simdgroup_matrix<half, 8, 8> q{i};
+    q{i}.thread_elements()[0] = half(float(q_row[({8*i}u + col) * q_ds]) * scale);
+    q{i}.thread_elements()[1] = half(float(q_row[({8*i+1}u + col) * q_ds]) * scale);""" for i in dt)
+    o_decl = "\n".join(f"simdgroup_matrix<float, 8, 8> o{i}(0.0f);" for i in dt)
+    s_decl = "\n".join(f"simdgroup_matrix<float, 8, 8> sm{j}(0.0f);" for j in st)
+    qk = "\n".join(f"""
+        simdgroup_load(kt, Ks + {8*j}u * D_PAD + {8*i}u, D_PAD, ulong2(0, 0), true);
+        simdgroup_multiply_accumulate(sm{j}, q{i}, kt, sm{j});""" for i in dt for j in st)
+    mask_scores = "\n".join(
+        f"if (s0 + col + {8*j+k}u >= end) sm{j}.thread_elements()[{k}] = -INFINITY;"
+        for j in st for k in range(2)
+    )
+    maxima = "\n".join(f"m = max(m, sm{j}.thread_elements()[{k}]);" for j in st for k in range(2))
+    probs = "\n".join(f"""
+        simdgroup_matrix<half, 8, 8> p{j};
+        for (uint k = 0; k < 2; ++k) {{
+            float p = metal::fast::exp2(sm{j}.thread_elements()[k] - m);
+            p{j}.thread_elements()[k] = half(p);
+            tile_l += p;
+        }}""" for j in st)
+    rescale = "\n".join(f"o{i}.thread_elements()[{k}] *= alpha;" for i in dt for k in range(2))
+    pv = "\n".join(f"""
+        simdgroup_load(vt, Vs + {8*j}u * D_PAD + {8*i}u, D_PAD);
+        simdgroup_multiply_accumulate(o{i}, p{j}, vt, o{i});""" for j in st for i in dt)
+    store = "\n".join(f"dst[{8*i+k}] = T(o{i}.thread_elements()[{k}] * inv_l);" for i in dt for k in range(2))
+
+    src = f"""
+    constexpr uint BL = {bl}, BN = 32, D = {d}, D_PAD = {d+8};
+    const uint bh = threadgroup_position_in_grid.y;
+    const uint l0 = threadgroup_position_in_grid.x * BL;
+    const uint tid = thread_position_in_threadgroup.x;
+    const uint sg = simdgroup_index_in_threadgroup, lane = thread_index_in_simdgroup;
+    const uint Hq = q_shape[1], L = q_shape[2], Hkv = kw_shape[1], S = kw_shape[2];
+    const uint b = bh / Hq, hq = bh % Hq, hkv = hq / (Hq / Hkv);
+    const uint row = l0 + sg * 8u + (((lane >> 4) << 2) | ((lane >> 1) & 3u));
+    const uint col = ((lane & 1u) << 1) | ((lane & 8u) >> 1);
+    const bool causal = params[1] > 0.5f;
+    const float scale = params[0] * 1.4426950408889634f;
+    // Padded rows duplicate the last real row; they participate in MMA/barriers
+    // but never store. Each real row has a valid key in the first block.
+    const uint q_pos = min(row, L - 1u);
+    const uint end = causal ? S - L + q_pos + 1u : S;
+    const uint first_end = causal ? S - L + l0 + 1u : S;
+    const uint block_end = causal ? S - L + min(l0 + BL, L) : S;
+    const device T* q_row = q + (size_t)b * q_strides[0] + (size_t)hq * q_strides[1]
+                              + (size_t)q_pos * q_strides[2];
+    const size_t q_ds = q_strides[3];
+    threadgroup half Ks[BN * D_PAD], Vs[BN * D_PAD];
+    {_KV_BASES}
+    {q_load}
+    {o_decl}
+    float m = -INFINITY, l = 0.0f;
+    for (uint s0 = 0; s0 < block_end; s0 += BN) {{
+        const uint valid_n = min(BN, block_end - s0);
+        {_vec_dequant_loop(bits, gs, d, n_threads, "k", "Ks")}
+        {_vec_dequant_loop(bits, gs, d, n_threads, "v", "Vs")}
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        {s_decl}
+        simdgroup_matrix<half, 8, 8> kt;
+        {qk}
+        if (s0 + BN > first_end) {{ {mask_scores} }}
+        // A fragment row spans two elements in each of four lanes. The lanes
+        // differ only in bits 0 and 3, so row max/sum need two shuffles each.
+        float prev_m = m;
+        {maxima}
+        m = max(m, simd_shuffle_xor(m, 1));
+        m = max(m, simd_shuffle_xor(m, 8));
+        float alpha = metal::fast::exp2(prev_m - m);
+        float tile_l = 0.0f;
+        {probs}
+        tile_l += simd_shuffle_xor(tile_l, 1);
+        tile_l += simd_shuffle_xor(tile_l, 8);
+        l = fma(l, alpha, tile_l);
+        if (s0 > 0u && simd_any(alpha != 1.0f)) {{ {rescale} }}
+        simdgroup_matrix<half, 8, 8> vt;
+        {pv}
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }}
+    if (row < L) {{
+        device T* dst = out + ((size_t)bh * L + row) * D + col;
+        float inv_l = 1.0f / l;
+        {store}
+    }}
+    """
+    return mx.fast.metal_kernel(
+        name=f"qsdpa_sliced_q_d{d}_b{bits}_g{gs}",
+        input_names=["q", "kw", "ks", "kb", "vw", "vs", "vb", "params"],
+        output_names=["out"], source=src, ensure_row_contiguous=False,
+    ), bl, n_threads
+
+
+def _choose_decode_splits(b: int, hkv: int, tiles_per_kv: int, seq_len: int) -> int:
     """Choose Split-S partition count targeting high GPU occupancy on M1 Max."""
     total_tiles = (seq_len + 31) // 32
     if total_tiles <= 2:
         return 1
-    base_tgs = max(1, b * hkv * g_groups)
+    base_tgs = max(1, b * hkv * tiles_per_kv)
     # Target ~128 threadgroups (2 waves of 2 TG/core across 32 M1 Max cores),
     # keeping at least 4 KV tiles (128 tokens) per split.
     target = max(1, min(32, (128 + base_tgs - 1) // base_tgs))
@@ -724,7 +798,7 @@ def supports_fused_qsdpa(
         return False
     if bits not in _SUPPORTED_BITS or group_size not in _SUPPORTED_GROUP_SIZES:
         return False
-    if mask is not None and mask != "causal":
+    if mask is not None and not (isinstance(mask, str) and mask == "causal"):
         return False
     b, hq, l, d = queries.shape
     if b < 1 or l < 1 or d not in _SUPPORTED_HEAD_DIMS or d < group_size:
@@ -741,7 +815,9 @@ def supports_fused_qsdpa(
     if ks.dtype != queries.dtype or kb.dtype != queries.dtype or vs.dtype != queries.dtype or vb.dtype != queries.dtype:
         return False
     kb_b, hkv, s, kw_words = kw.shape
-    if kb_b != b or s < 1 or hkv < 1 or hq % hkv != 0:
+    if kb_b != b or s < 1 or hkv < 1 or hq < 1 or hq % hkv != 0:
+        return False
+    if mask == "causal" and s < l:  # right-aligned rows with no valid keys
         return False
     if kw_words != (d * bits) // 32:
         return False
@@ -798,46 +874,65 @@ def quantized_scaled_dot_product_attention(
     *,
     num_splits: Optional[int] = None,
 ) -> mx.array:
-    """Fused compressed-domain quantized SDPA with clean fallback for unsupported shapes."""
+    """Fused quantized SDPA, with a stock-operator fallback for unsupported inputs.
+
+    ``num_splits`` overrides KV partitioning on decode and short cached chunks;
+    regular tiled prefill does not split KV.
+    """
     if not supports_fused_qsdpa(queries, q_keys, q_values, mask, group_size, bits):
         return _reference_qsdpa(queries, q_keys, q_values, scale, mask, group_size, bits)
+    return _fused_qsdpa(queries, q_keys, q_values, scale, mask, group_size, bits, num_splits=num_splits)
 
+
+def _fused_qsdpa(queries, q_keys, q_values, scale, mask, group_size, bits, *, num_splits=None):
+    """Launch after the public entry point or MLX-LM adapter has checked support."""
     b, hq, l, d = queries.shape
-    hkv = q_keys[0].shape[1]
-    s = q_keys[0].shape[2]
-    kw, ks, kb = q_keys
-    vw, vs, vb = q_values
+    _, hkv, s, _ = q_keys[0].shape
 
-    if l == 1:
-        g = hq // hkv
-        g_groups = (g + 7) // 8
-        ns = _choose_decode_splits(b, hkv, g_groups, s) if num_splits is None else max(1, int(num_splits))
+    # Small cached chunks leave a full prefill tile mostly empty and cannot
+    # parallelize its long KV scan. Keep D=256 on its lower-register prefill tile.
+    if l == 1 or (l <= 16 and s >= 1024 and d <= 128):
+        tiles_per_kv = ((hq // hkv) * l + 7) // 8
+        rows = b * hq * l
+        ns = _choose_decode_splits(b, hkv, tiles_per_kv, s) if num_splits is None else max(1, int(num_splits))
         params = mx.array([float(scale)], dtype=mx.float32)
-        split_kern = _decode_split_kernel(d, bits, group_size)
-        part_o, part_ml = split_kern(
-            inputs=[queries, kw, ks, kb, vw, vs, vb, params],
-            template=[("T", queries.dtype)],
-            grid=(ns * 128, b * hkv * g_groups, 1),
+        single_split = ns == 1
+        split_kern = _decode_split_kernel(d, bits, group_size, single_split)
+        outs = split_kern(
+            inputs=[queries, *q_keys, *q_values, params],
+            template=[("T", queries.dtype), ("MULTI_TOKEN", l > 1), ("CAUSAL", l > 1 and mask == "causal")],
+            grid=(ns * 128, b * hkv * tiles_per_kv, 1),
             threadgroup=(128, 1, 1),
-            output_shapes=[(b * hq, ns, d), (b * hq, ns, 2)],
-            output_dtypes=[mx.float32, mx.float32],
+            output_shapes=[queries.shape] if single_split else [(rows, ns, d), (rows, ns, 2)],
+            output_dtypes=[queries.dtype] if single_split else [mx.float32, mx.float32],
         )
+        if single_split:
+            return outs[0]
+        part_o, part_ml = outs
         comb_kern = _decode_combine_kernel(d)
         return comb_kern(
             inputs=[part_o, part_ml],
             template=[("T", queries.dtype)],
-            grid=(b * hq * 32, 1, 1),
+            grid=(rows * 32, 1, 1),
             threadgroup=(32, 1, 1),
             output_shapes=[queries.shape],
             output_dtypes=[queries.dtype],
         )[0]
 
-    causal = 1.0 if mask == "causal" else 0.0
-    params = mx.array([float(scale), causal], dtype=mx.float32)
-    pre_kern, bl, n_threads = _prefill_kernel(d, bits, group_size)
+    return _tiled_prefill(
+        queries, q_keys, q_values, scale, mask, group_size, bits,
+        sliced_q=(l >= 128 and d <= 128),
+    )
+
+
+def _tiled_prefill(queries, q_keys, q_values, scale, mask, group_size, bits, *, sliced_q):
+    b, hq, l, d = queries.shape
+    params = mx.array([float(scale), float(mask == "causal")], dtype=mx.float32)
+    build = _sliced_q_prefill_kernel if sliced_q else _prefill_kernel
+    pre_kern, bl, n_threads = build(d, bits, group_size)
     n_q_blocks = (l + bl - 1) // bl
     return pre_kern(
-        inputs=[queries, kw, ks, kb, vw, vs, vb, params],
+        inputs=[queries, *q_keys, *q_values, params],
         template=[("T", queries.dtype)],
         grid=(n_q_blocks * n_threads, b * hq, 1),
         threadgroup=(n_threads, 1, 1),
@@ -882,7 +977,7 @@ def use_fused_qsdpa(*, enabled: bool = True):
 
             def _dispatch(queries, q_keys, q_values, scale, mask, group_size=64, bits=8):
                 if supports_fused_qsdpa(queries, q_keys, q_values, mask, group_size, bits):
-                    return quantized_scaled_dot_product_attention(
+                    return _fused_qsdpa(
                         queries, q_keys, q_values, scale=scale, mask=mask, group_size=group_size, bits=bits,
                     )
                 return _ORIG_MLX_LM_QSDPA(

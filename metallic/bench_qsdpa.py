@@ -1,5 +1,6 @@
 """Benchmark fused compressed-domain quantized SDPA vs stock MLX Q-SDPA and BF16 FlashAttention."""
 import argparse
+from functools import partial
 import json
 from pathlib import Path
 from statistics import median
@@ -7,8 +8,8 @@ import time
 
 import mlx.core as mx
 
-from .qsdpa import _reference_qsdpa, quantized_scaled_dot_product_attention
-from .timing import device_info
+from .qsdpa import _reference_qsdpa, _tiled_prefill, quantized_scaled_dot_product_attention
+from .timing import device_info, interleaved
 
 
 def _time_cold_decode(layers_q, layers_kq, layers_vq, layers_k_bf, layers_v_bf, *, scale, bits, group_size, trials):
@@ -99,8 +100,66 @@ def _time_prefill(q, kq, vq, k_bf, v_bf, *, scale, bits, group_size, trials):
     return {k: median(v) for k, v in times.items()}, extra_mib, max_err
 
 
+def _schedule_benchmark(args):
+    """Same quantized inputs for all arms. Times include dispatch and sync, not JIT."""
+    configs = [  # Hq, Hkv, D, bits, L, S
+        (32, 8, 128, 4, 2, 16384), (32, 8, 128, 4, 4, 16384),
+        (32, 8, 128, 4, 8, 16384), (32, 8, 128, 4, 16, 16384),
+        (16, 4, 64, 4, 4, 8192), (16, 4, 64, 4, 2048, 8192),
+        (32, 8, 128, 4, 2048, 2048), (32, 8, 128, 4, 512, 16384),
+        (32, 8, 128, 8, 2048, 2048),
+    ]
+    rows = []
+    for hq, hkv, d, bits, l, s in configs:
+        # Rotate through distinct layer caches for bandwidth-sensitive short queries.
+        n_layers = 6 if l <= 16 else 1
+        layers = []
+        for _ in range(n_layers):
+            q = mx.random.normal((1, l, hq, d), dtype=mx.bfloat16).transpose(0, 2, 1, 3)
+            kv = []
+            for _ in range(2):
+                cap = mx.random.normal((1, hkv, s + 128, d), dtype=mx.bfloat16)
+                kv.append(tuple(x[:, :, :s] for x in mx.quantize(cap, bits=bits, group_size=64)))
+            mx.eval(q, kv)
+            layers.append((q, *kv))
+        opts = dict(scale=d**-0.5, mask="causal", group_size=64, bits=bits)
+        arms = {"cooperative": partial(_tiled_prefill, sliced_q=False),
+                "metallic": quantized_scaled_dot_product_attention, "stock_q": _reference_qsdpa}
+        ref = arms["stock_q"](*layers[0], **opts).astype(mx.float32)
+        diff = arms["metallic"](*layers[0], **opts).astype(mx.float32) - ref
+        err = mx.max(mx.abs(diff)).item()
+        if not err <= 0.03:
+            raise RuntimeError(f"Q-SDPA parity failed for {(hq, hkv, d, bits, l, s)}: {err}")
+
+        def batch(fn):
+            return [fn(*layer, **opts) for layer in layers]
+
+        times = interleaved({name: partial(batch, fn) for name, fn in arms.items()},
+                            repeats=args.trials, inner=1, seed=args.seed)
+        samples = {name: [t / n_layers for t in arm["samples_ms"]] for name, arm in times.items()}
+        ms = {name: median(v) for name, v in samples.items()}
+        rows.append(dict(Hq=hq, Hkv=hkv, D=d, bits=bits, L=l, S=s, layers=n_layers,
+                         max_abs_vs_stock=err, median_ms_per_layer=ms, samples_ms_per_layer=samples))
+        print(f"Q{bits} D={d} L={l} S={s}: {ms['cooperative']:.3f} -> {ms['metallic']:.3f} ms "
+              f"({ms['cooperative']/ms['metallic']:.2f}x), stock {ms['stock_q']:.3f} ms, "
+              f"max err {err:.5f}", flush=True)
+    return rows
+
+
 def run(args):
     mx.random.seed(args.seed)
+    if getattr(args, "schedules", False):
+        report = {"environment": device_info(), "seed": args.seed, "schedules": _schedule_benchmark(args)}
+    else:
+        report = _standard_benchmark(args)
+    if args.json:
+        with args.json.open("x", encoding="utf-8") as f:
+            json.dump(report, f, indent=2)
+            f.write("\n")
+    return report
+
+
+def _standard_benchmark(args):
     report = {
         "environment": device_info(),
         "settings": {k: v for k, v in vars(args).items() if k != "json"},
@@ -182,10 +241,6 @@ def run(args):
             )
             del q, k_bf, v_bf, kq, vq
 
-    if args.json:
-        with args.json.open("x", encoding="utf-8") as f:
-            json.dump(report, f, indent=2)
-            f.write("\n")
     return report
 
 
@@ -193,6 +248,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--trials", type=int, default=7)
     ap.add_argument("--prefill-trials", type=int, default=4)
+    ap.add_argument("--schedules", action="store_true",
+                    help="compare short-chunk and long-prefill schedules against the previous fused tile")
     ap.add_argument("--seed", type=int, default=91)
     ap.add_argument("--json", type=Path)
     args = ap.parse_args(argv)
