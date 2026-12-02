@@ -9,10 +9,12 @@ from types import SimpleNamespace
 
 import mlx.core as mx
 
-from .cce import extract_lm_head, linear_cross_entropy
+from .cce import extract_cce_head
 from .dispatch import LOSS_BACKENDS
 from .lm_prefix import PREFILL_STEP_SIZE, NativePrefixMemo, common_prefix_chunks
 from .loss import cross_entropy
+from .qsdpa import use_fused_qsdpa
+from .swiglu import use_fused_swiglu
 
 LM_LOSS_BACKENDS = (*LOSS_BACKENDS, "cce")
 
@@ -28,8 +30,9 @@ def make_training_loss(backend="auto"):
 
     Lengths are [first supervised token index, exclusive sequence length].
     Mask only targets, not the prompt context used by the model.
-    backend='cce' fuses the verified dense vocabulary projection with streaming
-    cross-entropy so [batch, seq, vocab] logits/dlogits are never materialized.
+    backend='cce' fuses the verified dense or affine-quantized vocabulary projection
+    with streaming cross-entropy so [batch, seq, vocab] logits/dlogits are never
+    materialized.
     """
     if backend not in LM_LOSS_BACKENDS:
         raise ValueError(f"loss backend must be one of {', '.join(LM_LOSS_BACKENDS)}")
@@ -38,16 +41,13 @@ def make_training_loss(backend="auto"):
         targets = batch[:, 1:].astype(mx.int32)
         positions = mx.arange(1, batch.shape[1])
         if backend == "cce":
-            head = extract_lm_head(model)
+            head = extract_cce_head(model)
             if head is None:
-                raise ValueError("CCE loss requires a verified dense MLX-LM output head (no bias or quantized head)")
-            backbone, get_weight, softcap = head
-            hidden = backbone(batch[:, :-1])
-            weight = get_weight()
-            vocab = weight.shape[0]
+                raise ValueError("CCE loss requires a verified dense or affine-quantized MLX-LM output head (no bias)")
+            hidden = head.backbone(batch[:, :-1])
             valid = ((positions >= lengths[:, :1]) & (positions < lengths[:, 1:2])
-                     & (targets >= 0) & (targets < vocab))
-            per_token = linear_cross_entropy(hidden, weight, mx.where(valid, targets, -100), softcap=softcap)
+                     & (targets >= 0) & (targets < head.vocab_size))
+            per_token = head.loss_fn(hidden, mx.where(valid, targets, -100))
         else:
             logits = model(batch[:, :-1])
             valid = ((positions >= lengths[:, :1]) & (positions < lengths[:, 1:2])
@@ -90,6 +90,8 @@ def _generate(args, lm):
         raise ValueError("--kv-group-size must be one of 32, 64, 128")
     if args.quantized_kv_start is not None and args.quantized_kv_start < 0:
         raise ValueError("--quantized-kv-start must be nonnegative")
+    if args.fused_kv_attn and args.kv_bits is None:
+        raise ValueError("--fused-kv-attn requires --kv-bits")
     if any(not text.strip() for text in args.prompt):
         raise ValueError("--prompt must not be empty")
     preamble = args.preamble.expanduser().read_text(encoding="utf-8") + "\n\n" if args.preamble else ""
@@ -104,26 +106,27 @@ def _generate(args, lm):
     memo = NativePrefixMemo(model, tokens=shared, budget_bytes=args.prefix_cache_mib * 2**20,
                             step=args.prefill_step_size) if shared else None
     sampler = make_sampler(temp=args.temperature)
-    for prompt in prompts:
-        started = time.perf_counter()
-        tail, options, reused = memo.plan(prompt) if memo else (prompt, {"prefill_step_size": args.prefill_step_size}, 0)
-        if args.kv_bits is not None:
-            # Default to post-prefill quantization so long prefills keep MLX FlashAttention.
-            start = len(tail) if args.quantized_kv_start is None else args.quantized_kv_start
-            options.update(kv_bits=args.kv_bits, kv_group_size=args.kv_group_size, quantized_kv_start=start)
-        response = first_ms = None
-        for response in lm.stream_generate(model, tokenizer, tail, max_tokens=args.max_tokens, sampler=sampler, **options):
-            if first_ms is None:
-                first_ms = (time.perf_counter() - started) * 1000
-            print(response.text, end="", flush=True)
-        print()
-        if args.stats and response is not None:
-            message = (f"TTFT: {first_ms:.1f} ms; prefill: {response.prompt_tps:.1f} tok/s "
-                       f"({response.prompt_tokens} evaluated tokens); decode: {response.generation_tps:.1f} tok/s; "
-                       f"peak MLX memory: {response.peak_memory:.2f} GB")
-            if args.prefix_cache_mib:
-                message += f"; prefix: {reused} tokens reused; {(memo.nbytes if memo else 0) / 2**20:.1f} MiB retained"
-            print(message, file=sys.stderr)
+    with use_fused_qsdpa(enabled=args.fused_kv_attn):
+        for prompt in prompts:
+            started = time.perf_counter()
+            tail, options, reused = memo.plan(prompt) if memo else (prompt, {"prefill_step_size": args.prefill_step_size}, 0)
+            if args.kv_bits is not None:
+                # Default to post-prefill quantization so long prefills keep MLX FlashAttention.
+                start = len(tail) if args.quantized_kv_start is None else args.quantized_kv_start
+                options.update(kv_bits=args.kv_bits, kv_group_size=args.kv_group_size, quantized_kv_start=start)
+            response = first_ms = None
+            for response in lm.stream_generate(model, tokenizer, tail, max_tokens=args.max_tokens, sampler=sampler, **options):
+                if first_ms is None:
+                    first_ms = (time.perf_counter() - started) * 1000
+                print(response.text, end="", flush=True)
+            print()
+            if args.stats and response is not None:
+                message = (f"TTFT: {first_ms:.1f} ms; prefill: {response.prompt_tps:.1f} tok/s "
+                           f"({response.prompt_tokens} evaluated tokens); decode: {response.generation_tps:.1f} tok/s; "
+                           f"peak MLX memory: {response.peak_memory:.2f} GB")
+                if args.prefix_cache_mib:
+                    message += f"; prefix: {reused} tokens reused; {(memo.nbytes if memo else 0) / 2**20:.1f} MiB retained"
+                print(message, file=sys.stderr)
 
 
 class _SupervisedDataset:
@@ -211,24 +214,25 @@ def _train(args, lm):
     if backend == "cce":
         if mx.default_device() != mx.Device(mx.gpu) or not mx.metal.is_available():
             raise RuntimeError("the CCE loss backend requires an active MLX Metal GPU")
-        if extract_lm_head(model) is None:
-            raise ValueError("CCE loss requires a verified dense MLX-LM output head (no bias or quantized head)")
+        if extract_cce_head(model) is None:
+            raise ValueError("CCE loss requires a verified dense or affine-quantized MLX-LM output head (no bias)")
     train_set = _load_split(data / "train.jsonl", tokenizer, args, required=True)
     valid_set = _load_split(data / "valid.jsonl", tokenizer, args)
 
     # Both output types are stock MLX-LM artifacts; full includes all trainable weights.
     output.mkdir(parents=True, exist_ok=False)
     weights = output / "adapters.safetensors"
-    train(
-        model=model, optimizer=Adam(learning_rate=args.learning_rate),
-        train_dataset=train_set, val_dataset=valid_set,
-        args=TrainingArgs(
-            iters=args.steps, batch_size=args.batch_size, max_seq_length=args.max_seq_length,
-            steps_per_report=min(10, args.steps), steps_per_save=args.steps + 1,
-            adapter_file=str(weights),
-        ),
-        loss=make_training_loss(backend),
-    )
+    with use_fused_swiglu(model, enabled=args.fused_swiglu):
+        train(
+            model=model, optimizer=Adam(learning_rate=args.learning_rate),
+            train_dataset=train_set, val_dataset=valid_set,
+            args=TrainingArgs(
+                iters=args.steps, batch_size=args.batch_size, max_seq_length=args.max_seq_length,
+                steps_per_report=min(10, args.steps), steps_per_save=args.steps + 1,
+                adapter_file=str(weights),
+            ),
+            loss=make_training_loss(backend),
+        )
     if not weights.is_file():
         raise RuntimeError(f"training did not save {weights}")
     (output / "adapter_config.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
@@ -251,6 +255,7 @@ def main(argv=None):
     generate.add_argument("--kv-bits", type=int, help="quantize KV cache to N bits (2,3,4,6,8; default off)")
     generate.add_argument("--kv-group-size", type=int, default=64, help="KV quantization group size (32, 64, 128)")
     generate.add_argument("--quantized-kv-start", type=int, help="token offset to quantize KV (default: after prefill)")
+    generate.add_argument("--fused-kv-attn", action="store_true", help="use Metallic fused Metal attention on quantized KV caches")
     generate.add_argument("--chat", action="store_true", help="apply the model's chat template")
     generate.add_argument("--max-tokens", type=int, default=128)
     generate.add_argument("--temperature", type=float, default=0.0)
@@ -260,6 +265,7 @@ def main(argv=None):
     train.add_argument("--output", type=Path, required=True, help="new directory for MLX-LM weights and config")
     train.add_argument("--tune", choices=("lora", "full"), default="lora", help="LoRA on a quantized base is QLoRA")
     train.add_argument("--loss-backend", choices=LM_LOSS_BACKENDS, default="auto")
+    train.add_argument("--fused-swiglu", action="store_true", help="use Metallic fused Metal SwiGLU to save MLP activation memory")
     train.add_argument("--mask-prompt", action="store_true", help="train only on completions in chat/prompt data")
     train.add_argument("--num-layers", type=int, default=-1, help="last N layers for LoRA (-1 = all)")
     train.add_argument("--rank", type=int, default=8, help="LoRA rank")

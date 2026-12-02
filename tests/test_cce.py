@@ -5,7 +5,14 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx.utils import tree_flatten
 
-from metallic.cce import extract_lm_head, linear_cross_entropy, reference
+from metallic.cce import (
+    extract_cce_head,
+    extract_lm_head,
+    linear_cross_entropy,
+    quantized_linear_cross_entropy,
+    quantized_reference,
+    reference,
+)
 from metallic.loss import cross_entropy
 
 
@@ -88,6 +95,80 @@ class CCETests(unittest.TestCase):
             linear_cross_entropy(h, w, y, softcap=-1.0)
         with self.assertRaises(ValueError):
             linear_cross_entropy(h, w, y, softcap=float("nan"))
+        with self.assertRaises(ValueError):
+            linear_cross_entropy(h, w, y, filter_eps=-1e-4)
+
+    def test_quantized_cce_dtypes_bits_group_sizes_and_filter_eps(self):
+        mx.random.seed(42)
+        for dtype, tol_l, tol_g in (
+            (mx.bfloat16, 2e-3, 1.5e-2),
+            (mx.float16, 2e-3, 3e-3),
+            (mx.float32, 2e-4, 2e-4),
+        ):
+            for bits, gs in ((4, 64), (4, 32), (8, 64), (2, 128)):
+                for softcap in (0.0, 30.0):
+                    with self.subTest(dtype=dtype, bits=bits, gs=gs, softcap=softcap):
+                        dim = max(128, gs * 2)
+                        vocab = 277
+                        h = mx.random.normal((2, 33, dim), dtype=dtype) * 0.2
+                        wf = mx.random.normal((vocab, dim), dtype=dtype) * 0.2
+                        qw, qs, qb = mx.quantize(wf, group_size=gs, bits=bits)
+                        y = mx.random.randint(-15, vocab + 15, (2, 33)).astype(mx.int32)
+                        mx.eval(h, qw, qs, qb, y)
+
+                        l0, dh0 = mx.value_and_grad(
+                            lambda x: quantized_reference(
+                                x, qw, qs, qb, y, group_size=gs, bits=bits, softcap=softcap,
+                            ).sum()
+                        )(h)
+                        l1, dh1 = mx.value_and_grad(
+                            lambda x: quantized_linear_cross_entropy(
+                                x, qw, qs, qb, y, group_size=gs, bits=bits, softcap=softcap,
+                            ).sum()
+                        )(h)
+                        mx.eval(l0, dh0, l1, dh1)
+                        self.assertLessEqual(abs(l0.item() - l1.item()), tol_l)
+                        diff = mx.sqrt(mx.sum((dh0.astype(mx.float32) - dh1.astype(mx.float32)) ** 2)).item()
+                        norm = max(mx.sqrt(mx.sum(dh0.astype(mx.float32) ** 2)).item(), 1e-8)
+                        self.assertLessEqual(diff / norm, tol_g)
+
+        # Opt-in filter_eps on dense and quantized CCE produces finite, accurate gradients
+        h = mx.random.normal((64, 64), dtype=mx.bfloat16) * 0.2
+        w = mx.random.normal((300, 64), dtype=mx.bfloat16) * 0.2
+        y = mx.random.randint(0, 300, (64,), dtype=mx.int32)
+        qw, qs, qb = mx.quantize(w, group_size=64, bits=4)
+        mx.eval(h, w, qw, qs, qb, y)
+        _, (dh_e, dw_e) = mx.value_and_grad(lambda a, b: linear_cross_entropy(a, b, y, filter_eps=0.0).mean(), argnums=(0, 1))(h, w)
+        _, (dh_f, dw_f) = mx.value_and_grad(lambda a, b: linear_cross_entropy(a, b, y, filter_eps=1e-4).mean(), argnums=(0, 1))(h, w)
+        _, qdh_e = mx.value_and_grad(lambda a: quantized_linear_cross_entropy(a, qw, qs, qb, y, filter_eps=0.0).mean())(h)
+        _, qdh_f = mx.value_and_grad(lambda a: quantized_linear_cross_entropy(a, qw, qs, qb, y, filter_eps=1e-4).mean())(h)
+        mx.eval(dh_e, dw_e, dh_f, dw_f, qdh_e, qdh_f)
+        for a, b in ((dh_e, dh_f), (dw_e, dw_f), (qdh_e, qdh_f)):
+            self.assertTrue(mx.all(mx.isfinite(b)).item())
+            rel = (mx.sqrt(mx.sum((a.astype(mx.float32) - b.astype(mx.float32)) ** 2))
+                   / max(mx.sqrt(mx.sum(a.astype(mx.float32) ** 2)).item(), 1e-8)).item()
+            self.assertLess(rel, 0.05)
+
+        # All-masked, empty, CPU fallback, and invalid quantized arguments
+        masked = mx.full((64,), -100, dtype=mx.int32)
+        lm, ghm = mx.value_and_grad(lambda a: quantized_linear_cross_entropy(a, qw, qs, qb, masked).sum())(h)
+        mx.eval(lm, ghm)
+        self.assertEqual(lm.item(), 0.0)
+        self.assertTrue((ghm == 0).all().item())
+        self.assertEqual(
+            quantized_linear_cross_entropy(mx.zeros((0, 64), mx.bfloat16), qw, qs, qb, mx.zeros((0,), mx.int32)).shape,
+            (0,),
+        )
+        with mx.stream(mx.cpu):
+            out_cpu = quantized_linear_cross_entropy(h[:2], qw, qs, qb, mx.array([1, -100], mx.int32))
+            mx.eval(out_cpu)
+            self.assertEqual(out_cpu[1].item(), 0.0)
+        with self.assertRaises(ValueError):
+            quantized_linear_cross_entropy(h, qw, qs, qb, y, bits=3)
+        with self.assertRaises(ValueError):
+            quantized_linear_cross_entropy(h, qw, qs, qb, y, group_size=16)
+        with self.assertRaises(TypeError):
+            quantized_linear_cross_entropy(h, qw.astype(mx.int32), qs, qb, y)
 
     @unittest.skipUnless(find_spec("mlx_lm") is not None, "requires the MLX-LM extra")
     def test_extract_lm_head_and_model_parity(self):
@@ -115,11 +196,41 @@ class CCETests(unittest.TestCase):
             tie_word_embeddings=False,
         ))
         nn.quantize(m_q4, group_size=32, bits=4)
-        self.assertIsNone(extract_lm_head(m_q4))
+        self.assertIsNone(extract_lm_head(m_q4))  # dense-only helper stays None for quantized heads
+        head_q4 = extract_cce_head(m_q4)
+        self.assertIsNotNone(head_q4)
+        self.assertTrue(head_q4.quantized)
         self.assertIsNone(extract_lm_head(nn.Linear(8, 8)))
+        self.assertIsNone(extract_cce_head(nn.Linear(8, 8)))
 
+        # Tied quantized Llama head is also supported by extract_cce_head
+        m_llama_q4 = llama.Model(llama.ModelArgs(
+            model_type="llama", hidden_size=64, num_hidden_layers=1, intermediate_size=128,
+            num_attention_heads=4, num_key_value_heads=2, rms_norm_eps=1e-5, vocab_size=100,
+            tie_word_embeddings=True,
+        ))
+        nn.quantize(m_llama_q4, group_size=32, bits=4)
+        head_lq4 = extract_cce_head(m_llama_q4)
+        self.assertIsNotNone(head_lq4)
+        self.assertTrue(head_lq4.quantized)
+
+        # Quantized model QLoRA parity via extract_cce_head
+        from mlx_lm.tuner.utils import linear_to_lora_layers
         toks = mx.array([[1, 2, 3, 4, 5]], mx.int32)
         targs = toks[:, 1:]
+        for qname, qmod in (("qwen2-q4", m_q4), ("llama-q4", m_llama_q4)):
+            with self.subTest(model=qname):
+                qmod.freeze()
+                linear_to_lora_layers(qmod, 1, {"rank": 4, "scale": 10.0, "dropout": 0.0})
+                qhead = extract_cce_head(qmod)
+                l0, g0 = nn.value_and_grad(qmod, lambda m: cross_entropy(m(toks[:, :-1]), targs, backend="native").mean())(qmod)
+                l1, g1 = nn.value_and_grad(qmod, lambda m: qhead.loss_fn(qhead.backbone(toks[:, :-1]), targs).mean())(qmod)
+                mx.eval(l0, g0, l1, g1)
+                self.assertLess(abs(l0.item() - l1.item()), 1e-4)
+                f0, f1 = dict(tree_flatten(g0)), dict(tree_flatten(g1))
+                for k in f0:
+                    self.assertLess(mx.max(mx.abs(f0[k] - f1[k])).item(), 5e-4, k)
+
         for name, mod in (("llama", m_llama), ("qwen2", m_qwen), ("gemma2", m_gemma2)):
             with self.subTest(model=name):
                 mod.set_dtype(mx.float32)

@@ -61,48 +61,101 @@ An earlier single-seed (`seed=91`) `bench_lm_step` run rejected the 4-bit QLoRA 
 
 ## Fused projection + cross-entropy (Cut Cross-Entropy)
 
-Following [Cut Your Losses in Large-Vocabulary Language Models](https://arxiv.org/abs/2411.09009), [`metallic/cce.py`](metallic/cce.py) fuses `H @ W.T` with streaming online log-sum-exp and atomic-free recomputed first-order gradients (`dH` via Split-V, `dW` via vocab-tiled loop; no small-gradient filtering). When `W` is frozen (LoRA), MLX's lazy graph skips the `dW` kernel automatically. All-masked 64-row tiles exit before matrix multiplication with static shapes compatible with `mx.compile`.
+Following [Cut Your Losses in Large-Vocabulary Language Models](https://arxiv.org/abs/2411.09009), [`metallic/cce.py`](metallic/cce.py) fuses `H @ W.T` with streaming online log-sum-exp and atomic-free recomputed first-order gradients (`dH` via Split-V, `dW` via vocab-tiled loop). When `W` is frozen (LoRA/QLoRA), MLX's lazy graph skips the `dW` kernel automatically. All-masked 64-row tiles exit before matrix multiplication with static shapes compatible with `mx.compile`. Both verified dense heads (`nn.Embedding` / bias-free `nn.Linear`) and verified affine-quantized heads (`nn.QuantizedEmbedding` / bias-free `nn.QuantizedLinear`, 2/4/8-bit, group size 32/64/128) are supported via `extract_cce_head` and `quantized_linear_cross_entropy`.
 
 Measured on M1 Max / MLX 0.32.5, BF16, `T=512`, `D=1024`, `V=151,936` (Llama fixture for complete Adam steps; step memory is `peak - baseline` active MiB):
 
 | Workload | Stock native | Stock + Metal CE | Metallic CCE (`--loss-backend cce`) | CCE vs native |
 |---|---:|---:|---:|---:|
-| Head LoRA, 100% supervised | 50.6 ms (+955 MiB) | 48.4 ms (+364 MiB) | 88.2 ms (**+37.3 MiB**) | 0.57× speed, **25.6× less step MiB** |
-| Head LoRA, 25% supervised (`--mask-prompt`) | 50.7 ms (+955 MiB) | 47.6 ms (+364 MiB) | **38.6 ms (+37.3 MiB)** | **1.31× speed, 25.6× less step MiB** |
-| Complete LoRA Adam step, 100% supervised | 62.4 ms (+1297 MiB) | 60.0 ms (+709 MiB) | 99.6 ms (**+382 MiB**) | 0.63× speed, **3.4× less step MiB** |
-| Complete LoRA Adam step, 25% supervised | 62.2 ms (+1297 MiB) | 59.0 ms (+709 MiB) | **50.0 ms (+382 MiB)** | **1.25× speed, 3.4× less step MiB** |
-| Complete Full Adam step, 25% supervised | 93.9 ms (+2635 MiB) | 90.8 ms (+2190 MiB) | **83.6 ms (+1866 MiB)** | **1.12× speed**, 770 MiB less |
+| Dense Head LoRA, 100% supervised | 50.6 ms (+955 MiB) | 48.4 ms (+364 MiB) | 88.2 ms (**+37.3 MiB**) | 0.57× speed, **25.6× less step MiB** |
+| Dense Head LoRA, 25% supervised (`--mask-prompt`) | 50.7 ms (+955 MiB) | 47.6 ms (+364 MiB) | **38.6 ms (+37.3 MiB)** | **1.31× speed, 25.6× less step MiB** |
+| Dense LoRA Adam step, 100% supervised | 62.4 ms (+1297 MiB) | 60.0 ms (+709 MiB) | 99.6 ms (**+382 MiB**) | 0.63× speed, **3.4× less step MiB** |
+| Dense LoRA Adam step, 25% supervised | 62.2 ms (+1297 MiB) | 59.0 ms (+709 MiB) | **50.0 ms (+382 MiB)** | **1.25× speed, 3.4× less step MiB** |
+| Dense Full Adam step, 25% supervised | 93.9 ms (+2635 MiB) | 90.8 ms (+2190 MiB) | **83.6 ms (+1866 MiB)** | **1.12× speed**, 770 MiB less |
+| 4-bit QLoRA Head, 100% supervised | 65.1 ms (+891 MiB) | 62.5 ms (+300 MiB) | 101.5 ms (**+37.3 MiB**) | 0.64× speed, **23.9× less step MiB** |
+| 4-bit QLoRA Head, 25% supervised (`--mask-prompt`) | 66.1 ms (+891 MiB) | 60.9 ms (+300 MiB) | **44.1 ms (+37.3 MiB)** | **1.50× speed, 23.9× less step MiB** |
+| 4-bit QLoRA Adam step, 100% supervised | 77.3 ms (+1182 MiB) | 75.1 ms (+593 MiB) | 120.0 ms (**+331 MiB**) | 0.64× speed, **3.6× less step MiB** |
+| 4-bit QLoRA Adam step, 25% supervised | 78.5 ms (+1182 MiB) | 73.7 ms (+593 MiB) | **60.9 ms (+331 MiB)** | **1.29× speed, 3.6× less step MiB** |
 
-Raw samples: [100% supervised](results/m1max-cce-512-full.json), [25% supervised](results/m1max-cce-512-masked25.json). Because CCE recomputes logits during backward, it trades wall time for memory on 100%-supervised batches and wins on both speed and memory when prompt tokens are masked or logit memory is the bottleneck; it is therefore explicitly opt-in via `--loss-backend cce` (verified dense heads on Llama, Qwen2, Qwen3, Gemma 2, Gemma 3, and Phi-3).
+Raw samples: dense [100% supervised](results/m1max-cce-512-full.json) / [25% supervised](results/m1max-cce-512-masked25.json); 4-bit QLoRA [100% supervised](results/m1max-cce-qlora-full.json) / [25% supervised](results/m1max-cce-qlora-masked25.json). Because exact CCE recomputes logits during backward, it trades wall time for memory on 100%-supervised batches and wins on both speed and memory when prompt tokens are masked or logit memory is the bottleneck; it is therefore explicitly opt-in via `--loss-backend cce` (verified dense and affine-quantized heads on Llama, Qwen2, Qwen3, Gemma 2, Gemma 3, and Phi-3).
+
+### Optional backward gradient filtering (`filter_eps`)
+
+Per [arXiv:2411.09009 §3.2](https://arxiv.org/abs/2411.09009), skipping the `DP @ W` / `DP^T @ H` backward tile multiply whenever every entry in a 64×64 tile has `|p - one_hot| < filter_eps` is compiled out at zero cost by default (`filter_eps=0.0`, exact) and exposed as an opt-in keyword argument on `linear_cross_entropy` and `quantized_linear_cross_entropy`. On `T=512, D=1024, V=151,936` BF16 with a peaked distribution (`PPL = 20.3`), `filter_eps=1e-4` speeds up dense `dH` **1.77×** (`63.1 → 35.7 ms`, `rel_L2 = 0.017`) and `dW` **2.39×** (`91.0 → 38.1 ms`, `rel_L2 = 0.0040`), and brings 100%-supervised 4-bit QLoRA head time from `101.5 ms` down to `69.5 ms` (within 5% of native `65.9 ms` while keeping 23.9× lower memory). Because filtering introduces ~1–2% gradient approximation error, it stays off by default.
 
 ```sh
 "$P" -m metallic.bench_cce --mode both --tune both --rows 512 --dim 1024 --vocab 151936 --supervised-fraction 0.25
+"$P" -m metallic.bench_cce --base 4bit --rows 512 --dim 1024 --vocab 151936 --supervised-fraction 0.25
 ```
 
-## Long-context KV cache quantization
+## Long-context KV cache quantization and fused compressed-domain attention
 
-[`metallic/bench_lm_kv.py`](metallic/bench_lm_kv.py) benchmarks native MLX-LM BF16 KV against grouped 8-bit, 4-bit, and 2-bit KV (`group_size=64`) on a 16-layer BF16 Llama fixture (4 KV heads, `head_dim=64`, 64 generated tokens) across 4K, 8K, and 16K contexts. [Raw samples](results/m1max-lm-kv.json).
+[`metallic/bench_lm_kv.py`](metallic/bench_lm_kv.py) benchmarks native MLX-LM BF16 KV against grouped 8-bit, 4-bit, and 2-bit KV (`group_size=64`) on a 16-layer BF16 Llama fixture (4 KV heads, `head_dim=64`, 64 generated tokens) across 4K, 8K, and 16K contexts.
 
-At **16,384 context**:
+Initial measurements ([stock KV samples](results/m1max-lm-kv.json)) exposed a major bottleneck in stock MLX-LM: quantizing KV **during** prefill (`quantized_kv_start < prompt_len`, including MLX-LM's default `5000` on prompts longer than 5K) leaves MLX's fused FlashAttention path and runs three unfused ops (`quantized_matmul` → `softmax` → `quantized_matmul`), materializing full `[B, H, L, S]` score/probability buffers. At 16K context, that nearly doubled TTFT (`1.99 → 3.89 s`) and tripled peak memory (`1.25 → 3.65 GiB`). Quantizing right **after** prefill (`quantized_kv_start = len(prompt)`) preserved FlashAttention TTFT (`1.999 s`) and peak memory (`1.25 GiB`) while cutting KV 3.56× (4-bit) / 6.40× (2-bit).
 
-| Cache mode | Median TTFT | Decode tok/s | Retained KV | Peak MLX memory | 1st-tok KL | 64th-tok KL |
-|---|---:|---:|---:|---:|---:|---:|
-| BF16 control | 1,988 ms | 218.3 (1.00×) | 260.0 MiB | 1,251 MiB | 0 | 0 |
-| 4-bit, prefill quantized (`start=0`) | 3,887 ms | 223.6 (1.02×) | 73.1 MiB (3.56×) | **3,653 MiB** | 5.3e-4 | 5.8e-4 |
-| **4-bit, post-prefill (`start=ctx`)** | **1,999 ms** | **226.5 (1.04×)** | **73.1 MiB (3.56×)** | **1,251 MiB** | **0** | **0** |
-| 8-bit, post-prefill (`start=ctx`) | 1,993 ms | 209.6 (0.96×) | 138.1 MiB (1.88×) | 1,251 MiB | 0 | 7.7e-4 |
-| 2-bit, post-prefill (`start=ctx`) | 1,996 ms | 237.3 (1.09×) | 40.6 MiB (6.40×) | 1,251 MiB | 0 | 1.08e-2 |
+Inspired by [Flash-Decoding](https://crfm.stanford.edu/2023/10/12/flashdecoding.html) (Dao et al., 2023) and [Open-TQ-Metal](https://arxiv.org/abs/2604.16957), [`metallic/qsdpa.py`](metallic/qsdpa.py) implements two hardware-MMA (`simdgroup_matrix<half, 8, 8>`) Metal kernels that operate directly on non-contiguous sliced `QuantizedKVCache` tensors (`ensure_row_contiguous=False`, vectorized `uint4`/`uint2` loads, 2/4/8-bit, group sizes 32/64/128, head dims 64/128/256) with zero `[B, H, L, S]` materialization:
 
-Key finding: quantizing KV **during** prefill (`quantized_kv_start < prompt_len`, including MLX-LM's default `5000` on prompts longer than 5K) leaves MLX's fused FlashAttention path and materializes full chunk attention score matrices, nearly doubling TTFT (`1.99 → 3.89 s`) and tripling peak memory (`1.25 → 3.65 GiB`). Quantizing right **after** prefill (`quantized_kv_start = len(prompt)`) preserves FlashAttention TTFT and peak memory while still cutting retained KV **3.56×** (4-bit) or **6.40×** (2-bit) and speeding up 16K decode (`+4%` / `+9%`). `metallic.lm generate --kv-bits` therefore defaults to post-prefill quantization unless `--quantized-kv-start` is set explicitly.
+1. **GQA-packed Split-S Flash-Decoding (`L = 1`):** packs up to 8 query heads sharing a KV head into one 8×8 MMA tile with 4-way ILP `Q @ K^T` accumulators, splits sequence length across threadgroups to saturate M1 Max's 32 GPU cores, and merges splits with a 32-lane `float4` reduction.
+2. **Fused Quantized FlashAttention Prefill (`L >= 2`):** tiles queries (`BL = 32` for `D ∈ {64, 128}`, `BL = 16` for `D = 256`) against `BN = 32` key/value tiles with streaming `fast::exp2` softmax and named register accumulators (avoiding Apple Metal's array-indexed `simdgroup_matrix` stack spill, which doubled runtime before elimination).
 
-Because native post-prefill 4-bit KV already gives 3.56× compression, +4% 16K decode speed, and near-zero KL drift—while native 2-bit shows a 12× higher KL drift (`~1e-2`)—a custom [KIVI](https://arxiv.org/abs/2402.02750) kernel is deferred until pretrained long-context task-quality benchmarks establish a workload where 2-bit asymmetric quantization beats post-prefill native 4-bit.
+### Isolated kernel benchmarks ([raw samples](results/m1max-qsdpa.json))
+
+Cold multi-layer decode (`L = 1`, non-contiguous sliced KV views) and causal prefill (`B=1, Hq=32, Hkv=8, D=128`) on M1 Max / MLX 0.32.5:
+
+| Configuration | Fused Metallic | Stock MLX Q-SDPA | BF16 FlashAttention | vs Stock Q | vs BF16 |
+|---|---:|---:|---:|---:|---:|
+| Decode `Hq=32, Hkv=8, D=128` 4-bit, `S=16,384` | **0.269 ms** | 0.343 ms | 0.283 ms | **1.27×** | **1.05×** |
+| Decode `Hq=32, Hkv=8, D=128` 4-bit, `S=32,768` | **0.463 ms** | 0.573 ms | 0.483 ms | **1.24×** | **1.04×** |
+| Decode `Hq=32, Hkv=4 (G=8), D=128` 4-bit, `S=16,384` | **0.179 ms** | 0.340 ms | 0.291 ms | **1.90×** | **1.63×** |
+| Decode `Hq=32, Hkv=4 (G=8), D=128` 4-bit, `S=32,768` | **0.291 ms** | 0.566 ms | 0.476 ms | **1.94×** | **1.63×** |
+| Decode `Hq=16, Hkv=4, D=64` 4-bit, `S=16,384` | **0.133 ms** | 0.208 ms | 0.217 ms | **1.57×** | **1.64×** |
+| Decode `Hq=32, Hkv=8, D=128` 8-bit, `S=16,384` | **0.322 ms** | 0.358 ms | 0.287 ms | **1.11×** | 0.89× |
+| Decode `Hq=32, Hkv=8, D=128` 2-bit, `S=16,384` | **0.333 ms** | 0.491 ms | 0.422 ms | **1.47×** | **1.27×** |
+| Prefill 4-bit `L=2048, S=2048` | **9.38 ms (+0 MiB)** | 18.24 ms (+212 MiB) | 7.08 ms (+0 MiB) | **1.95×** | 0.75× |
+| Prefill 4-bit `L=2048, S=16,384` | **121.64 ms (+0 MiB)** | 142.05 ms (+2032 MiB) | 92.23 ms (+0 MiB) | **1.17×** | 0.76× |
+| Prefill 8-bit `L=2048, S=2048` | **8.93 ms (+0 MiB)** | 18.28 ms (+212 MiB) | 7.36 ms (+0 MiB) | **2.05×** | 0.82× |
+
+### End-to-end MLX-LM generation ([raw samples](results/m1max-lm-kv-fused.json))
+
+Full 16-layer Llama fixture (`dim=1024, Hq=16, Hkv=4, D=64`, 64 generated tokens, 3 interleaved trials; 100% greedy token-sequence match across all arms):
+
+| Context | Arm | Median TTFT | Decode tok/s | Retained KV | Peak MLX memory |
+|---:|---|---:|---:|---:|---:|
+| 8,192 | BF16 control | 702.3 ms | 314.5 (1.00×) | 132.0 MiB | 1,127.3 MiB |
+| 8,192 | Stock 4-bit prefill (`start=0`) | 1,235.1 ms | 266.7 (0.85×) | 37.1 MiB | 2,055.7 MiB |
+| 8,192 | **Metallic Fused 4-bit prefill** | **998.1 ms** | **326.3 (1.04×)** | 37.1 MiB | **1,033.3 MiB** |
+| 8,192 | **Metallic Fused 4-bit post-prefill** | **689.7 ms** | **317.1 (1.01×)** | 37.1 MiB | 1,127.3 MiB |
+| 16,384 | BF16 control | 2,017.7 ms | 216.0 (1.00×) | 260.0 MiB | 1,251.3 MiB |
+| 16,384 | Stock 8-bit prefill (`start=0`) | 4,002.6 ms | 208.6 (0.97×) | 138.1 MiB | 3,725.9 MiB |
+| 16,384 | **Metallic Fused 8-bit prefill** | **3,326.5 ms** | **242.1 (1.12×)** | 138.1 MiB | **1,194.6 MiB** |
+| 16,384 | **Metallic Fused 8-bit post-prefill** | **2,028.1 ms** | **242.8 (1.12×)** | 138.1 MiB | 1,251.3 MiB |
+| 16,384 | Stock 4-bit prefill (`start=0`) | 4,035.4 ms | 224.5 (1.04×) | 73.1 MiB | 3,653.3 MiB |
+| 16,384 | **Metallic Fused 4-bit prefill** | **3,352.5 ms** | **255.4 (1.18×)** | 73.1 MiB | **1,094.5 MiB** |
+| 16,384 | **Metallic Fused 4-bit post-prefill** | **2,023.7 ms** | **253.0 (1.17×)** | 73.1 MiB | 1,251.2 MiB |
+
+With `--kv-bits 4 --fused-kv-attn` (default post-prefill), generation keeps exact BF16 FlashAttention TTFT (`2,024 ms`), shrinks KV **3.56×**, and speeds up full-model 16K decode **+17% over BF16** (`216 → 253 tok/s`) and **+12% over stock Q4**. With `--quantized-kv-start 0 --fused-kv-attn`, strict memory-bounded prefill cuts peak memory **3.34×** (`3,653 → 1,095 MiB`, below BF16's `1,251 MiB`), cuts TTFT **20%**, and decodes **+18% faster than BF16** (`255.4 tok/s`).
 
 ```sh
-"$P" -m metallic.bench_lm_kv --contexts 4096 8192 16384 --bits 8 4 2 --tokens 64 --trials 3
+"$P" -m metallic.bench_qsdpa
+"$P" -m metallic.bench_lm_kv --include-fused --contexts 4096 8192 16384 --bits 8 4 --tokens 64 --trials 3
+```
+
+## Fused Metal SwiGLU activation
+
+Inspired by [Liger Kernel](https://arxiv.org/abs/2410.10989) (Hsu et al., 2024), [`metallic/swiglu.py`](metallic/swiglu.py) fuses `silu(gate) * up` forward and backward into 4-wide Metal kernels that recompute `sigmoid(gate)` in registers during VJP instead of saving intermediate sigmoid/silu activation tensors across layers.
+
+Measured on M1 Max / MLX 0.32.5 ([raw samples](results/m1max-swiglu.json)):
+
+- **Isolated Fwd + VJP vs compiled `mlx_lm` SwiGLU:** **1.71×** at `(512, 4096)` BF16 (`0.561 → 0.329 ms`), **1.94×** at `(1024, 8192)` BF16 (`1.092 → 0.562 ms`, `239 GB/s`), and **2.32×** at `(2048, 11008)` BF16 (`2.565 → 1.108 ms`, `326 GB/s` — 81% of M1 Max's 400 GB/s DRAM ceiling; `2.10×` in FP16).
+- **Complete 12-layer Llama LoRA step (`dim=1536, inter=6144, seq=1024, V=32000, CCE`):** saves **247.7 MiB** of activation memory (`2,260.6 → 2,012.9 MiB`, 11.0% of total step memory) with a modest `1.008×` step speedup (`391.7 → 388.7 ms`, because GEMMs dominate total step time) and matching loss (`9.1925` vs `9.1929`). Exposed opt-in via `metallic.lm train --fused-swiglu` and `metallic.swiglu.use_fused_swiglu(model)`.
+
+```sh
+"$P" -m metallic.bench_swiglu
 ```
 
 ## Next experiments
 
 - **Multi-entry shared-prefix store:** [Prompt Cache](https://arxiv.org/abs/2311.04934) and [SGLang / RadixAttention](https://arxiv.org/abs/2312.07104) generalize single-entry prefix reuse; add byte-bounded multi-prefix eviction only if representative multi-document traffic misses often enough to justify the extra retained KV memory.
-- **Fused quantized-head CCE for QLoRA:** extend [`metallic/cce.py`](metallic/cce.py) with a 4-bit dequantizing tile loader so QLoRA on quantized output heads can also avoid materializing `[T, V]` logits.
-- **Pretrained long-context quality evaluation:** evaluate post-prefill native 4-bit vs 2-bit KV (and KIVI if 2-bit quality lags on needle-in-a-haystack / perplexity benchmarks) on a real cached long-context checkpoint.
+- **Pretrained long-context quality evaluation:** evaluate post-prefill and prefill-quantized fused 4-bit vs 2-bit KV (and KIVI if 2-bit quality lags on needle-in-a-haystack / perplexity benchmarks) on a real cached long-context checkpoint.
+- **Fused RMSNorm / RoPE / residual training kernels:** profile whether fusing remaining elementwise backbone activations in MLX-LM yields further activation-memory savings alongside CCE and SwiGLU on deeper (24–32 layer) models.

@@ -10,6 +10,7 @@ import time
 import mlx.core as mx
 from mlx.utils import tree_flatten
 
+from .qsdpa import use_fused_qsdpa
 from .timing import device_info
 
 
@@ -27,7 +28,7 @@ def _cache_nbytes(cache):
     return total
 
 
-def _sample(model, prompt_ids, gen_tokens, *, kv_bits, kv_group_size, prefill_step_size, quantized_kv_start=0):
+def _sample(model, prompt_ids, gen_tokens, *, kv_bits, kv_group_size, prefill_step_size, quantized_kv_start=0, fused_kv_attn=False):
     from mlx_lm.generate import generate_step, generation_stream
     from mlx_lm.models.cache import make_prompt_cache
 
@@ -44,13 +45,14 @@ def _sample(model, prompt_ids, gen_tokens, *, kv_bits, kv_group_size, prefill_st
     last_logprobs = None
     generated = []
     request = mx.array(prompt_ids, mx.int32)
-    for token, logprobs in generate_step(request, model, max_tokens=gen_tokens, stream=generation_stream, **opts):
-        if first is None:
-            first = time.perf_counter()
-            first_logprobs = mx.array(logprobs)
-        last_logprobs = mx.array(logprobs)
-        generated.append(int(token))
-    mx.synchronize(generation_stream)
+    with use_fused_qsdpa(enabled=fused_kv_attn):
+        for token, logprobs in generate_step(request, model, max_tokens=gen_tokens, stream=generation_stream, **opts):
+            if first is None:
+                first = time.perf_counter()
+                first_logprobs = mx.array(logprobs)
+            last_logprobs = mx.array(logprobs)
+            generated.append(int(token))
+        mx.synchronize(generation_stream)
     t1 = time.perf_counter()
     if len(generated) != gen_tokens:
         raise RuntimeError(f"expected {gen_tokens} generated tokens, got {len(generated)}")
@@ -102,11 +104,15 @@ def run(args):
     mx.eval(model.parameters())
 
     rng = random.Random(args.seed)
-    # Compare BF16 control against both prefill-quantized (start=0) and post-prefill-quantized (start=ctx)
-    arms = [("bf16", None, "none")]
+    # Compare BF16 control against prefill-quantized (start=0) and post-prefill-quantized (start=ctx),
+    # optionally with Metallic fused quantized SDPA (--include-fused).
+    arms = [("bf16", None, "none", False)]
     for b in args.bits:
-        arms.append((f"q{b}_prefill", b, "zero"))
-        arms.append((f"q{b}_post", b, "post"))
+        arms.append((f"q{b}_prefill", b, "zero", False))
+        arms.append((f"q{b}_post", b, "post", False))
+        if args.include_fused:
+            arms.append((f"q{b}_pre_fus", b, "zero", True))
+            arms.append((f"q{b}_post_fus", b, "post", True))
     report = {
         "environment": {**device_info(), "mlx_lm": version("mlx-lm")},
         "model": model_info,
@@ -117,8 +123,8 @@ def run(args):
 
     for ctx in args.contexts:
         prompt = [rng.randrange(1, vocab) for _ in range(ctx)]
-        samples = {name: [] for name, _, _ in arms}
-        fidelity = {name: {"kl": [], "logprob_lmax": [], "last_kl": [], "top1_match": 0, "seq_match": 0} for name, _, _ in arms}
+        samples = {name: [] for name, _, _, _ in arms}
+        fidelity = {name: {"kl": [], "logprob_lmax": [], "last_kl": [], "top1_match": 0, "seq_match": 0} for name, _, _, _ in arms}
 
         for trial in range(-1, args.trials):
             order = list(arms)
@@ -126,12 +132,12 @@ def run(args):
             trial_out = {}
             trial_lp = {}
             trial_last_lp = {}
-            for name, bits, mode in order:
+            for name, bits, mode, fused in order:
                 start_at = ctx if mode == "post" else 0
                 row, lp, last_lp = _sample(
                     model, prompt, args.tokens, kv_bits=bits,
                     kv_group_size=args.kv_group_size, prefill_step_size=args.prefill_step_size,
-                    quantized_kv_start=start_at,
+                    quantized_kv_start=start_at, fused_kv_attn=fused,
                 )
                 trial_out[name] = row
                 trial_lp[name] = lp
@@ -140,7 +146,7 @@ def run(args):
                 ref_lp = trial_lp["bf16"]
                 ref_last_lp = trial_last_lp["bf16"]
                 ref_ids = trial_out["bf16"]["generated_ids"]
-                for name, _, _ in arms:
+                for name, _, _, _ in arms:
                     row = trial_out[name]
                     kl, lmax = _kl_and_lmax(ref_lp, trial_lp[name])
                     last_kl, _ = _kl_and_lmax(ref_last_lp, trial_last_lp[name])
@@ -158,7 +164,7 @@ def run(args):
             del trial_lp, trial_last_lp
 
         summary = {}
-        for name, _, _ in arms:
+        for name, _, _, _ in arms:
             rows = samples[name]
             summary[name] = {
                 "ttft_ms": median(r["ttft_ms"] for r in rows),
@@ -175,7 +181,7 @@ def run(args):
         print(f"=== context={ctx} (gen={args.tokens}, group={args.kv_group_size}) ===", flush=True)
         base_kv = summary["bf16"]["kv_mib"]
         base_tps = summary["bf16"]["decode_tps"]
-        for name, _, _ in arms:
+        for name, _, _, _ in arms:
             s = summary[name]
             print(
                 f"  {name:11s}: TTFT {s['ttft_ms']:7.1f} ms | decode {s['decode_tps']:6.1f} tok/s ({s['decode_tps']/base_tps:.2f}x) | "
@@ -204,6 +210,7 @@ def main(argv=None):
     ap.add_argument("--dim", type=int, default=1024)
     ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--kv-heads", type=int, default=4)
+    ap.add_argument("--include-fused", action="store_true", help="also benchmark Metallic fused quantized SDPA arms")
     ap.add_argument("--seed", type=int, default=91)
     ap.add_argument("--json", type=Path)
     args = ap.parse_args(argv)

@@ -206,36 +206,49 @@ class MLXLMTests(unittest.TestCase):
         self.assertEqual((output / "sentinel").read_text(encoding="utf-8"), "keep")
 
     @unittest.skipUnless(mx.metal.is_available(), "Metal GPU required")
-    def test_cce_training_matches_native_and_rejects_quantized_head(self):
+    def test_cce_training_matches_native_for_dense_and_qlora_and_fused_swiglu(self):
         path = self.root / "llama"
         common = ("train", "--model", path, "--data", self.text, "--tune", "full", "--steps", 1,
                   "--learning-rate", 0.01, "--max-seq-length", 32)
         out_nat = self.root / "llama-cce-nat"
         out_cce = self.root / "llama-cce-fused"
+        out_sw = self.root / "llama-cce-swiglu"
         self.invoke(*common, "--output", out_nat, "--loss-backend", "native")
         self.invoke(*common, "--output", out_cce, "--loss-backend", "cce")
+        self.invoke(*common, "--output", out_sw, "--loss-backend", "cce", "--fused-swiglu")
         w_nat = mx.load(str(out_nat / "adapters.safetensors"))
         w_cce = mx.load(str(out_cce / "adapters.safetensors"))
+        w_sw = mx.load(str(out_sw / "adapters.safetensors"))
         self.assertEqual(w_nat.keys(), w_cce.keys())
+        self.assertEqual(w_nat.keys(), w_sw.keys())
         for name in w_nat:
             self.assertTrue(mx.allclose(w_cce[name], w_nat[name], rtol=2e-4, atol=2e-5).item(), name)
-        # Quantized checkpoint head is cleanly rejected before creating output directory
-        bad_out = self.root / "qwen-4bit-cce-should-not-exist"
-        errors = io.StringIO()
-        with self.assertRaises(SystemExit), redirect_stderr(errors):
-            main(["train", "--model", str(self.root / "qwen2-4bit"), "--data", str(self.completions),
-                  "--output", str(bad_out), "--steps", "1", "--loss-backend", "cce"])
-        self.assertIn("CCE loss requires a verified dense", errors.getvalue())
-        self.assertFalse(bad_out.exists())
+            self.assertTrue(mx.allclose(w_sw[name], w_nat[name], rtol=2e-4, atol=2e-5).item(), name)
 
-    def test_generate_supports_quantized_kv_options(self):
+        # 4-bit QLoRA checkpoint head now works with fused quantized CCE and matches native!
+        q4_common = ("train", "--model", self.root / "qwen2-4bit", "--data", self.completions,
+                     "--tune", "lora", "--steps", 1, "--learning-rate", 0.01, "--max-seq-length", 32)
+        q4_nat = self.root / "qwen-4bit-nat"
+        q4_cce = self.root / "qwen-4bit-cce"
+        self.invoke(*q4_common, "--output", q4_nat, "--loss-backend", "native")
+        self.invoke(*q4_common, "--output", q4_cce, "--loss-backend", "cce")
+        qw_nat = mx.load(str(q4_nat / "adapters.safetensors"))
+        qw_cce = mx.load(str(q4_cce / "adapters.safetensors"))
+        self.assertEqual(qw_nat.keys(), qw_cce.keys())
+        for name in qw_nat:
+            self.assertTrue(mx.allclose(qw_cce[name], qw_nat[name], rtol=5e-4, atol=5e-5).item(), name)
+
+    def test_generate_supports_quantized_kv_and_fused_attn_options(self):
         from mlx_lm.models import llama
 
         kv_dir = self.root / "llama-kv"
         kv_dir.mkdir()
         src_cfg = json.loads((self.root / "llama" / "config.json").read_text(encoding="utf-8"))
-        cfg = {**src_cfg, "num_attention_heads": 2, "num_key_value_heads": 2}  # head_dim = 32 >= kv_group_size
+        # head_dim = 64 so Metallic fused quantized SDPA executes on Metal GPU!
+        cfg = {**src_cfg, "hidden_size": 128, "intermediate_size": 256,
+               "num_attention_heads": 2, "num_key_value_heads": 2}
         model = llama.Model(llama.ModelArgs(**{k: v for k, v in cfg.items() if k != "eos_token_id"}))
+        model.set_dtype(mx.bfloat16)
         (kv_dir / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
         for fname in ("tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt"):
             src = self.root / "llama" / fname
@@ -243,9 +256,21 @@ class MLXLMTests(unittest.TestCase):
                 (kv_dir / fname).write_bytes(src.read_bytes())
         mx.save_safetensors(str(kv_dir / "model.safetensors"), dict(tree_flatten(model.parameters())))
 
-        out, err = self.invoke(
+        out_stock, err_stock = self.invoke(
             "generate", "--model", kv_dir, "--prompt", "hello world",
-            "--max-tokens", 4, "--kv-bits", 4, "--kv-group-size", 32, "--stats",
+            "--max-tokens", 4, "--kv-bits", 4, "--kv-group-size", 64, "--stats",
         )
-        self.assertTrue(out.strip())
-        self.assertIn("peak MLX memory:", err)
+        out_fused, err_fused = self.invoke(
+            "generate", "--model", kv_dir, "--prompt", "hello world",
+            "--max-tokens", 4, "--kv-bits", 4, "--kv-group-size", 64, "--fused-kv-attn", "--stats",
+        )
+        self.assertTrue(out_stock.strip())
+        self.assertEqual(out_stock, out_fused)
+        self.assertIn("peak MLX memory:", err_stock)
+        self.assertIn("peak MLX memory:", err_fused)
+
+        # --fused-kv-attn without --kv-bits fails cleanly
+        errors = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(errors):
+            main(["generate", "--model", str(kv_dir), "--prompt", "hello", "--fused-kv-attn"])
+        self.assertIn("--fused-kv-attn requires --kv-bits", errors.getvalue())

@@ -13,7 +13,7 @@ import mlx.nn as nn
 from mlx.optimizers import Adam
 from mlx.utils import tree_flatten
 
-from .cce import linear_cross_entropy
+from .cce import linear_cross_entropy, quantized_linear_cross_entropy, quantized_reference
 from .lm import make_training_loss
 from .loss import cross_entropy
 from .timing import device_info
@@ -49,26 +49,64 @@ def run_head(args):
         y = mx.concatenate([mx.full((args.rows - valid_rows,), -100, mx.int32), y_all[args.rows - valid_rows:]])
     else:
         y = y_all
-    mx.eval(h, w, y)
 
-    modes = [("lora", (0,)), ("full", (0, 1))] if args.tune == "both" else [(args.tune, (0,) if args.tune == "lora" else (0, 1))]
+    quant_bits = None if args.base == "dense" else int(args.base.replace("bit", ""))
+    if quant_bits is not None:
+        qw, qs, qb = mx.quantize(w, group_size=args.group_size, bits=quant_bits)
+        mx.eval(h, qw, qs, qb, y)
+        modes = [("qlora", (0,))]
+    else:
+        qw = qs = qb = None
+        mx.eval(h, w, y)
+        modes = [("lora", (0,)), ("full", (0, 1))] if args.tune == "both" else [(args.tune, (0,) if args.tune == "lora" else (0, 1))]
+
     results = []
     for mode_name, argnums in modes:
-        def make_fn(kind):
-            if kind == "cce":
-                obj = lambda x, wt: linear_cross_entropy(x, wt, y, args.softcap).sum() / valid_rows
-            else:
-                obj = lambda x, wt: cross_entropy(x @ wt.T, y, args.softcap, backend=kind).sum() / valid_rows
-            return mx.compile(mx.value_and_grad(obj, argnums=argnums))
+        if quant_bits is not None:
+            def make_qfn(kind):
+                if kind == "cce":
+                    obj = lambda x: quantized_linear_cross_entropy(
+                        x, qw, qs, qb, y, group_size=args.group_size, bits=quant_bits,
+                        softcap=args.softcap, filter_eps=args.filter_eps,
+                    ).sum() / valid_rows
+                else:
+                    obj = lambda x: cross_entropy(
+                        mx.quantized_matmul(x, qw, qs, qb, transpose=True, group_size=args.group_size, bits=quant_bits),
+                        y, args.softcap, backend=kind,
+                    ).sum() / valid_rows
+                return mx.compile(mx.value_and_grad(obj))
 
-        arms = {k: make_fn(k) for k in ("native", "metal", "cce")}
-        # Check loss & gradient parity against exact FP32-projected reference!
-        ref_fn = mx.value_and_grad(
-            lambda x, wt: cross_entropy(x.astype(mx.float32) @ wt.astype(mx.float32).T, y, args.softcap, backend="native").sum() / valid_rows,
-            argnums=argnums,
-        )
-        l_ref, g_ref = ref_fn(h, w)
-        l_cce, g_cce = arms["cce"](h, w)
+            arms = {k: make_qfn(k) for k in ("native", "metal", "cce")}
+            ref_fn = mx.value_and_grad(
+                lambda x: quantized_reference(
+                    x, qw, qs, qb, y, group_size=args.group_size, bits=quant_bits, softcap=args.softcap,
+                ).sum() / valid_rows,
+            )
+            l_ref, g_ref_single = ref_fn(h)
+            l_cce, g_cce_single = arms["cce"](h)
+            g_ref, g_cce = (g_ref_single,), (g_cce_single,)
+            call_args = (h,)
+        else:
+            def make_fn(kind):
+                if kind == "cce":
+                    obj = lambda x, wt: linear_cross_entropy(
+                        x, wt, y, args.softcap, filter_eps=args.filter_eps,
+                    ).sum() / valid_rows
+                else:
+                    obj = lambda x, wt: cross_entropy(x @ wt.T, y, args.softcap, backend=kind).sum() / valid_rows
+                return mx.compile(mx.value_and_grad(obj, argnums=argnums))
+
+            arms = {k: make_fn(k) for k in ("native", "metal", "cce")}
+            ref_fn = mx.value_and_grad(
+                lambda x, wt: cross_entropy(
+                    x.astype(mx.float32) @ wt.astype(mx.float32).T, y, args.softcap, backend="native",
+                ).sum() / valid_rows,
+                argnums=argnums,
+            )
+            l_ref, g_ref = ref_fn(h, w)
+            l_cce, g_cce = arms["cce"](h, w)
+            call_args = (h, w)
+
         mx.eval(l_ref, g_ref, l_cce, g_cce)
         loss_diff = abs(l_ref.item() - l_cce.item())
         grad_rel = {}
@@ -77,7 +115,8 @@ def run_head(args):
             num = mx.sqrt(mx.sum((gr.astype(mx.float32) - gc.astype(mx.float32)) ** 2)).item()
             den = max(mx.sqrt(mx.sum(gr.astype(mx.float32) ** 2)).item(), 1e-12)
             grad_rel[gname] = num / den
-        if loss_diff > 1e-3 or any(v > 0.015 for v in grad_rel.values()):
+        tol_g = 0.05 if args.filter_eps > 0 else 0.015
+        if loss_diff > 1e-3 or any(v > tol_g for v in grad_rel.values()):
             raise ArithmeticError(f"CCE parity check failed: loss_diff={loss_diff}, grad_rel={grad_rel}")
         del l_ref, g_ref, l_cce, g_cce
 
@@ -88,7 +127,7 @@ def run_head(args):
             rng.shuffle(order)
             measured = i >= args.warmup
             for name in order:
-                out, sample = _time_arm(arms[name], h, w, record=measured)
+                out, sample = _time_arm(arms[name], *call_args, record=measured)
                 del out
                 if measured:
                     samples[name].append(sample)
@@ -97,8 +136,9 @@ def run_head(args):
         med_mib = {k: median(s["peak_active_mib"] for s in v) for k, v in samples.items()}
         med_delta = {k: median(s["delta_active_mib"] for s in v) for k, v in samples.items()}
         row = {
-            "mode": mode_name, "rows": args.rows, "supervised_rows": valid_rows,
-            "dim": args.dim, "vocab": args.vocab, "softcap": args.softcap, "dtype": args.dtype,
+            "mode": mode_name, "base": args.base, "rows": args.rows, "supervised_rows": valid_rows,
+            "dim": args.dim, "vocab": args.vocab, "softcap": args.softcap, "filter_eps": args.filter_eps,
+            "dtype": args.dtype,
             "loss_diff_vs_fp32": loss_diff, "grad_rel_l2_vs_fp32": grad_rel,
             "median_ms": med_ms, "median_peak_mib": med_mib, "median_delta_mib": med_delta,
             "speedup_vs_native": med_ms["native"] / med_ms["cce"],
@@ -118,7 +158,7 @@ def run_head(args):
 
 
 def run_step(args):
-    """Compare complete dense BF16 MLX-LM optimizer steps (forward + loss + backward + Adam)."""
+    """Compare complete dense BF16 or quantized QLoRA MLX-LM optimizer steps."""
     from mlx_lm.models.llama import Model, ModelArgs
     from mlx_lm.tuner.utils import linear_to_lora_layers
 
@@ -129,7 +169,8 @@ def run_step(args):
     lengths = mx.array([[start_pos, args.rows + 1]], mx.int32)
     mx.eval(tokens, lengths)
 
-    modes = ["lora", "full"] if args.tune == "both" else [args.tune]
+    quant_bits = None if args.base == "dense" else int(args.base.replace("bit", ""))
+    modes = ["qlora"] if quant_bits is not None else (["lora", "full"] if args.tune == "both" else [args.tune])
     results = []
     for tune in modes:
         def build_arm(backend):
@@ -141,7 +182,9 @@ def run_step(args):
                 rms_norm_eps=1e-5, tie_word_embeddings=True,
             ))
             model.set_dtype(mx.bfloat16)
-            if tune == "lora":
+            if quant_bits is not None:
+                nn.quantize(model, group_size=args.group_size, bits=quant_bits)
+            if tune in ("lora", "qlora"):
                 model.freeze()
                 linear_to_lora_layers(model, 2, {"rank": 8, "scale": 1.0, "dropout": 0.0})
             model.train()
@@ -215,10 +258,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--mode", choices=("head", "step", "both"), default="both")
     ap.add_argument("--tune", choices=("lora", "full", "both"), default="both")
+    ap.add_argument("--base", choices=("dense", "4bit", "8bit"), default="dense")
+    ap.add_argument("--group-size", type=int, default=64)
     ap.add_argument("--rows", type=int, default=512)
     ap.add_argument("--dim", type=int, default=1024)
     ap.add_argument("--vocab", type=int, default=151936)
     ap.add_argument("--softcap", type=float, default=0.0)
+    ap.add_argument("--filter-eps", type=float, default=0.0)
     ap.add_argument("--dtype", choices=("bfloat16", "float16", "float32"), default="bfloat16")
     ap.add_argument("--supervised-fraction", type=float, default=1.0)
     ap.add_argument("--warmup", type=int, default=2)
