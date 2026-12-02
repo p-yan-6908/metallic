@@ -1,0 +1,527 @@
+{
+  "environment": {
+    "device": "Apple M1 Max",
+    "mlx": "0.32.5",
+    "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.13.18",
+    "mlx_lm": "0.32.3.dev28+ge2b5bbd3b"
+  },
+  "settings": {
+    "mode": "both",
+    "tune": "both",
+    "rows": 512,
+    "dim": 1024,
+    "vocab": 151936,
+    "softcap": 0.0,
+    "dtype": "bfloat16",
+    "supervised_fraction": 1.0,
+    "warmup": 2,
+    "repeats": 5,
+    "seed": 91
+  },
+  "head": [
+    {
+      "mode": "lora",
+      "rows": 512,
+      "supervised_rows": 512,
+      "dim": 1024,
+      "vocab": 151936,
+      "softcap": 0.0,
+      "dtype": "bfloat16",
+      "loss_diff_vs_fp32": 0.0,
+      "grad_rel_l2_vs_fp32": {
+        "dh": 7.487501947928852e-05
+      },
+      "median_ms": {
+        "native": 50.621042,
+        "metal": 48.35525,
+        "cce": 88.207709
+      },
+      "median_peak_mib": {
+        "native": 1255.0103225708008,
+        "metal": 663.8379592895508,
+        "cce": 337.0860061645508
+      },
+      "median_delta_mib": {
+        "native": 955.2583122253418,
+        "metal": 364.0859489440918,
+        "cce": 37.3339958190918
+      },
+      "speedup_vs_native": 0.5738845569608888,
+      "delta_memory_ratio_vs_native": 25.586822178215474,
+      "samples": {
+        "native": [
+          {
+            "ms": 50.487583,
+            "peak_active_mib": 1255.0103225708008,
+            "delta_active_mib": 955.2583122253418
+          },
+          {
+            "ms": 50.970875,
+            "peak_active_mib": 1255.0103225708008,
+            "delta_active_mib": 955.2583122253418
+          },
+          {
+            "ms": 50.694708,
+            "peak_active_mib": 1255.0103225708008,
+            "delta_active_mib": 955.2583122253418
+          },
+          {
+            "ms": 50.621042,
+            "peak_active_mib": 1255.0103225708008,
+            "delta_active_mib": 955.2583122253418
+          },
+          {
+            "ms": 50.611625,
+            "peak_active_mib": 1255.0103225708008,
+            "delta_active_mib": 955.2583122253418
+          }
+        ],
+        "metal": [
+          {
+            "ms": 48.180958,
+            "peak_active_mib": 663.8379592895508,
+            "delta_active_mib": 364.0859489440918
+          },
+          {
+            "ms": 48.178792,
+            "peak_active_mib": 663.8379592895508,
+            "delta_active_mib": 364.0859489440918
+          },
+          {
+            "ms": 48.35525,
+            "peak_active_mib": 663.8379592895508,
+            "delta_active_mib": 364.0859489440918
+          },
+          {
+            "ms": 49.16175,
+            "peak_active_mib": 663.8379592895508,
+            "delta_active_mib": 364.0859489440918
+          },
+          {
+            "ms": 49.063208,
+            "peak_active_mib": 663.8379592895508,
+            "delta_active_mib": 364.0859489440918
+          }
+        ],
+        "cce": [
+          {
+            "ms": 88.248959,
+            "peak_active_mib": 337.0860061645508,
+            "delta_active_mib": 37.3339958190918
+          },
+          {
+            "ms": 88.229458,
+            "peak_active_mib": 337.0860061645508,
+            "delta_active_mib": 37.3339958190918
+          },
+          {
+            "ms": 88.150917,
+            "peak_active_mib": 337.0860061645508,
+            "delta_active_mib": 37.3339958190918
+          },
+          {
+            "ms": 88.145959,
+            "peak_active_mib": 337.0860061645508,
+            "delta_active_mib": 37.3339958190918
+          },
+          {
+            "ms": 88.207709,
+            "peak_active_mib": 337.0860061645508,
+            "delta_active_mib": 37.3339958190918
+          }
+        ]
+      }
+    },
+    {
+      "mode": "full",
+      "rows": 512,
+      "supervised_rows": 512,
+      "dim": 1024,
+      "vocab": 151936,
+      "softcap": 0.0,
+      "dtype": "bfloat16",
+      "loss_diff_vs_fp32": 0.0,
+      "grad_rel_l2_vs_fp32": {
+        "dh": 0.00018935329399222606,
+        "dw": 0.00017905208571025838
+      },
+      "median_ms": {
+        "native": 70.436875,
+        "metal": 68.978709,
+        "cce": 176.677042
+      },
+      "median_peak_mib": {
+        "native": 2143.260322570801,
+        "metal": 1552.0879592895508,
+        "cce": 1225.3379592895508
+      },
+      "median_delta_mib": {
+        "native": 1252.0083122253418,
+        "metal": 660.8359489440918,
+        "cce": 334.0859489440918
+      },
+      "speedup_vs_native": 0.3986758788954594,
+      "delta_memory_ratio_vs_native": 3.747563512271093,
+      "samples": {
+        "native": [
+          {
+            "ms": 70.373459,
+            "peak_active_mib": 2143.260322570801,
+            "delta_active_mib": 1252.0083122253418
+          },
+          {
+            "ms": 70.436875,
+            "peak_active_mib": 2143.260322570801,
+            "delta_active_mib": 1252.0083122253418
+          },
+          {
+            "ms": 70.514084,
+            "peak_active_mib": 2143.260322570801,
+            "delta_active_mib": 1252.0083122253418
+          },
+          {
+            "ms": 70.13875,
+            "peak_active_mib": 2143.260322570801,
+            "delta_active_mib": 1252.0083122253418
+          },
+          {
+            "ms": 70.637,
+            "peak_active_mib": 2143.260322570801,
+            "delta_active_mib": 1252.0083122253418
+          }
+        ],
+        "metal": [
+          {
+            "ms": 68.91175,
+            "peak_active_mib": 1552.0879592895508,
+            "delta_active_mib": 660.8359489440918
+          },
+          {
+            "ms": 68.979542,
+            "peak_active_mib": 1552.0879592895508,
+            "delta_active_mib": 660.8359489440918
+          },
+          {
+            "ms": 68.830875,
+            "peak_active_mib": 1552.0879592895508,
+            "delta_active_mib": 660.8359489440918
+          },
+          {
+            "ms": 68.978709,
+            "peak_active_mib": 1552.0879592895508,
+            "delta_active_mib": 660.8359489440918
+          },
+          {
+            "ms": 69.41525,
+            "peak_active_mib": 1552.0879592895508,
+            "delta_active_mib": 660.8359489440918
+          }
+        ],
+        "cce": [
+          {
+            "ms": 177.023875,
+            "peak_active_mib": 1225.3379592895508,
+            "delta_active_mib": 334.0859489440918
+          },
+          {
+            "ms": 176.677042,
+            "peak_active_mib": 1225.3379592895508,
+            "delta_active_mib": 334.0859489440918
+          },
+          {
+            "ms": 176.583083,
+            "peak_active_mib": 1225.3379592895508,
+            "delta_active_mib": 334.0859489440918
+          },
+          {
+            "ms": 176.372334,
+            "peak_active_mib": 1225.3379592895508,
+            "delta_active_mib": 334.0859489440918
+          },
+          {
+            "ms": 176.850417,
+            "peak_active_mib": 1225.3379592895508,
+            "delta_active_mib": 334.0859489440918
+          }
+        ]
+      }
+    }
+  ],
+  "step": [
+    {
+      "mode": "lora",
+      "seq": 512,
+      "supervised_tokens": 512,
+      "dim": 1024,
+      "vocab": 151936,
+      "median_ms": {
+        "native": 62.362625,
+        "metal": 59.954041,
+        "cce": 99.576083
+      },
+      "median_peak_mib": {
+        "native": 2304.6634635925293,
+        "metal": 1716.3192329406738,
+        "cce": 1389.5672798156738
+      },
+      "median_delta_mib": {
+        "native": 1297.3798942565918,
+        "metal": 709.0356636047363,
+        "cce": 382.2837104797363
+      },
+      "speedup_vs_native": 0.6262811623148503,
+      "delta_memory_ratio_vs_native": 3.3937619069054263,
+      "samples": {
+        "native": [
+          {
+            "ms": 61.968541,
+            "loss": 12.360919952392578,
+            "tokens": 512,
+            "peak_active_mib": 2304.6634635925293,
+            "delta_active_mib": 1297.3798942565918
+          },
+          {
+            "ms": 62.552875,
+            "loss": 12.28608512878418,
+            "tokens": 512,
+            "peak_active_mib": 2304.6634635925293,
+            "delta_active_mib": 1297.3798942565918
+          },
+          {
+            "ms": 61.730834,
+            "loss": 12.182597160339355,
+            "tokens": 512,
+            "peak_active_mib": 2304.6634635925293,
+            "delta_active_mib": 1297.3798942565918
+          },
+          {
+            "ms": 62.362625,
+            "loss": 12.046122550964355,
+            "tokens": 512,
+            "peak_active_mib": 2304.6634635925293,
+            "delta_active_mib": 1297.3798942565918
+          },
+          {
+            "ms": 62.690125,
+            "loss": 11.88492202758789,
+            "tokens": 512,
+            "peak_active_mib": 2304.6634635925293,
+            "delta_active_mib": 1297.3798942565918
+          }
+        ],
+        "metal": [
+          {
+            "ms": 59.954041,
+            "loss": 12.360454559326172,
+            "tokens": 512,
+            "peak_active_mib": 1716.3192329406738,
+            "delta_active_mib": 709.0356636047363
+          },
+          {
+            "ms": 59.917166,
+            "loss": 12.286386489868164,
+            "tokens": 512,
+            "peak_active_mib": 1716.3192329406738,
+            "delta_active_mib": 709.0356636047363
+          },
+          {
+            "ms": 59.951958,
+            "loss": 12.18246841430664,
+            "tokens": 512,
+            "peak_active_mib": 1716.3192329406738,
+            "delta_active_mib": 709.0356636047363
+          },
+          {
+            "ms": 60.670708,
+            "loss": 12.046512603759766,
+            "tokens": 512,
+            "peak_active_mib": 1716.3192329406738,
+            "delta_active_mib": 709.0356636047363
+          },
+          {
+            "ms": 60.044333,
+            "loss": 11.885127067565918,
+            "tokens": 512,
+            "peak_active_mib": 1716.3192329406738,
+            "delta_active_mib": 709.0356636047363
+          }
+        ],
+        "cce": [
+          {
+            "ms": 99.6545,
+            "loss": 12.360448837280273,
+            "tokens": 512,
+            "peak_active_mib": 1389.5672798156738,
+            "delta_active_mib": 382.2837104797363
+          },
+          {
+            "ms": 99.361833,
+            "loss": 12.286216735839844,
+            "tokens": 512,
+            "peak_active_mib": 1389.5672798156738,
+            "delta_active_mib": 382.2837104797363
+          },
+          {
+            "ms": 99.681291,
+            "loss": 12.18272590637207,
+            "tokens": 512,
+            "peak_active_mib": 1389.5672798156738,
+            "delta_active_mib": 382.2837104797363
+          },
+          {
+            "ms": 99.576083,
+            "loss": 12.046699523925781,
+            "tokens": 512,
+            "peak_active_mib": 1389.5672798156738,
+            "delta_active_mib": 382.2837104797363
+          },
+          {
+            "ms": 99.3905,
+            "loss": 11.88571548461914,
+            "tokens": 512,
+            "peak_active_mib": 1389.5672798156738,
+            "delta_active_mib": 382.2837104797363
+          }
+        ]
+      }
+    },
+    {
+      "mode": "full",
+      "seq": 512,
+      "supervised_tokens": 512,
+      "dim": 1024,
+      "vocab": 151936,
+      "median_ms": {
+        "native": 93.904875,
+        "metal": 91.62475,
+        "cce": 209.069917
+      },
+      "median_peak_mib": {
+        "native": 5629.951978683472,
+        "metal": 5184.8284549713135,
+        "cce": 4860.4065799713135
+      },
+      "median_delta_mib": {
+        "native": 2635.109872817993,
+        "metal": 2189.986349105835,
+        "cce": 1865.564474105835
+      },
+      "speedup_vs_native": 0.4491553655708392,
+      "delta_memory_ratio_vs_native": 1.412500028486553,
+      "samples": {
+        "native": [
+          {
+            "ms": 93.904875,
+            "loss": 8.795660018920898,
+            "tokens": 512,
+            "peak_active_mib": 5629.951978683472,
+            "delta_active_mib": 2635.109872817993
+          },
+          {
+            "ms": 94.274,
+            "loss": 6.340532302856445,
+            "tokens": 512,
+            "peak_active_mib": 5629.951978683472,
+            "delta_active_mib": 2635.109872817993
+          },
+          {
+            "ms": 93.332708,
+            "loss": 4.474765777587891,
+            "tokens": 512,
+            "peak_active_mib": 5629.951978683472,
+            "delta_active_mib": 2635.109872817993
+          },
+          {
+            "ms": 93.56375,
+            "loss": 4.03038215637207,
+            "tokens": 512,
+            "peak_active_mib": 5629.951978683472,
+            "delta_active_mib": 2635.109872817993
+          },
+          {
+            "ms": 94.264875,
+            "loss": 3.420320510864258,
+            "tokens": 512,
+            "peak_active_mib": 5629.951978683472,
+            "delta_active_mib": 2635.109872817993
+          }
+        ],
+        "metal": [
+          {
+            "ms": 91.899291,
+            "loss": 8.796460151672363,
+            "tokens": 512,
+            "peak_active_mib": 5184.8284549713135,
+            "delta_active_mib": 2189.986349105835
+          },
+          {
+            "ms": 91.62475,
+            "loss": 6.342216491699219,
+            "tokens": 512,
+            "peak_active_mib": 5184.8284549713135,
+            "delta_active_mib": 2189.986349105835
+          },
+          {
+            "ms": 91.854541,
+            "loss": 4.485527515411377,
+            "tokens": 512,
+            "peak_active_mib": 5184.8284549713135,
+            "delta_active_mib": 2189.986349105835
+          },
+          {
+            "ms": 91.040875,
+            "loss": 4.0740461349487305,
+            "tokens": 512,
+            "peak_active_mib": 5184.8284549713135,
+            "delta_active_mib": 2189.986349105835
+          },
+          {
+            "ms": 91.451708,
+            "loss": 3.361262321472168,
+            "tokens": 512,
+            "peak_active_mib": 5184.8284549713135,
+            "delta_active_mib": 2189.986349105835
+          }
+        ],
+        "cce": [
+          {
+            "ms": 207.475333,
+            "loss": 8.795693397521973,
+            "tokens": 512,
+            "peak_active_mib": 4860.4065799713135,
+            "delta_active_mib": 1865.564474105835
+          },
+          {
+            "ms": 208.821292,
+            "loss": 6.342499732971191,
+            "tokens": 512,
+            "peak_active_mib": 4860.4065799713135,
+            "delta_active_mib": 1865.564474105835
+          },
+          {
+            "ms": 237.890291,
+            "loss": 4.476518154144287,
+            "tokens": 512,
+            "peak_active_mib": 4860.406572341919,
+            "delta_active_mib": 1865.5644664764404
+          },
+          {
+            "ms": 228.2895,
+            "loss": 4.039847373962402,
+            "tokens": 512,
+            "peak_active_mib": 4860.4065799713135,
+            "delta_active_mib": 1865.564474105835
+          },
+          {
+            "ms": 209.069917,
+            "loss": 3.4135217666625977,
+            "tokens": 512,
+            "peak_active_mib": 4860.4065799713135,
+            "delta_active_mib": 1865.564474105835
+          }
+        ]
+      }
+    }
+  ]
+}

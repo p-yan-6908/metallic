@@ -1,3 +1,4 @@
+from importlib.util import find_spec
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +27,7 @@ class AdapterUseTests(unittest.TestCase):
             with self.assertRaises(FileExistsError): save_adapter(p,'abc',b,a)
             with self.assertRaises(ValueError): load_adapter(p,'wrong',5,7)
             with self.assertRaises(ValueError): load_adapter(p,'abc',5,9)
+    @unittest.skipUnless(find_spec("mlx_dspark") is not None, "optional mlx-dspark not installed")
     def test_restore_after_error_and_apply_before_softcap(self):
         lm=Stub(); w=lm.lm_head.weight; a,b=mx.ones((64,1))*.05,mx.ones((1,33))*.2
         h=mx.ones((1,3,64),mx.bfloat16); z=h.astype(mx.float32); raw=z@w[:33].astype(mx.float32).T

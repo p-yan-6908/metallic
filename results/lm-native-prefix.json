@@ -1,0 +1,861 @@
+{
+  "env": {
+    "device": "Apple M1 Max",
+    "mlx": "0.32.5",
+    "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.13.18"
+  },
+  "mlx_lm": "0.32.3.dev28+ge2b5bbd3b",
+  "model": {
+    "model_type": "llama",
+    "hidden_size": 512,
+    "intermediate_size": 1536,
+    "num_hidden_layers": 8,
+    "num_attention_heads": 8,
+    "num_key_value_heads": 2,
+    "vocab_size": 8192,
+    "rms_norm_eps": 1e-05
+  },
+  "dtype": "bfloat16",
+  "seed": 91,
+  "random_weights": true,
+  "parameters": 28320256,
+  "prefill_step_size": 2048,
+  "shared_tokens": 4096,
+  "suffix_tokens": 32,
+  "generation_tokens": 8,
+  "trials": 7,
+  "budget_mib": 128,
+  "summary": {
+    "stock_first": {
+      "ttft_ms": 69.56545799039304,
+      "wall_ms": 78.02008299040608,
+      "retained_mib": 0.0,
+      "peak_mlx_mib": 282.0479545593262
+    },
+    "stock_matching_hits": {
+      "ttft_ms": 70.6395209999755,
+      "wall_ms": 79.79970848828088,
+      "retained_mib": 0.0,
+      "peak_mlx_mib": 282.0479545593262
+    },
+    "fill": {
+      "ttft_ms": 70.2795410179533,
+      "wall_ms": 78.4611249982845,
+      "retained_mib": 16.0,
+      "peak_mlx_mib": 282.0479545593262
+    },
+    "hit": {
+      "ttft_ms": 10.25864550319966,
+      "wall_ms": 18.193728508776985,
+      "retained_mib": 16.0,
+      "peak_mlx_mib": 98.21409225463867
+    }
+  },
+  "samples": {
+    "stock": [
+      {
+        "ttft_ms": 68.29908298095688,
+        "wall_ms": 76.20308300829493,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 0,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 69.16691700462252,
+        "wall_ms": 77.92158299707808,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 0,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 72.72220798768103,
+        "wall_ms": 81.72483299858868,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 0,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 69.56545799039304,
+        "wall_ms": 78.02008299040608,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 1,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 70.85516597726382,
+        "wall_ms": 80.6807079934515,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 1,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 71.19266700465232,
+        "wall_ms": 80.46316698892042,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 1,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 68.5318749747239,
+        "wall_ms": 76.28237499739043,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 2,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 69.06520799384452,
+        "wall_ms": 77.49462500214577,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 2,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 69.40266702440567,
+        "wall_ms": 77.93883301201276,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 2,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 70.31087498762645,
+        "wall_ms": 79.43675000569783,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 3,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 70.99270800244994,
+        "wall_ms": 79.86945798620582,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 3,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 70.99658300285228,
+        "wall_ms": 80.8199169987347,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 3,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 69.72737499745563,
+        "wall_ms": 78.41804099734873,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 4,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 70.56937500601634,
+        "wall_ms": 79.61545800208114,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 4,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 70.61116700060666,
+        "wall_ms": 80.44516699737869,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 4,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 68.66474999696948,
+        "wall_ms": 76.64774998556823,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 5,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 69.9786250188481,
+        "wall_ms": 78.31900002202019,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 5,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 69.85775000066496,
+        "wall_ms": 78.28929199604318,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 5,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 69.66249999823049,
+        "wall_ms": 79.11575000616722,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 6,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 70.86925001931377,
+        "wall_ms": 79.99920900329016,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 6,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 70.66787499934435,
+        "wall_ms": 79.72995899035595,
+        "retained_mib": 0.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 6,
+        "prompt": 2
+      }
+    ],
+    "fill": [
+      {
+        "ttft_ms": 68.60400000005029,
+        "wall_ms": 76.40020898543298,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 0,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 71.11145800445229,
+        "wall_ms": 80.41299998876639,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 1,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 70.2795410179533,
+        "wall_ms": 78.4611249982845,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 2,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 71.23787500313483,
+        "wall_ms": 80.93287501833402,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 3,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 71.32566600921564,
+        "wall_ms": 80.5047080211807,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 4,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 69.0665410074871,
+        "wall_ms": 77.69212499260902,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 5,
+        "prompt": 0
+      },
+      {
+        "ttft_ms": 69.51049997587688,
+        "wall_ms": 78.06012500077486,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 282.0479545593262,
+        "reused_tokens": 0,
+        "generated_ids": [
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290,
+          4290
+        ],
+        "trial": 6,
+        "prompt": 0
+      }
+    ],
+    "hit": [
+      {
+        "ttft_ms": 10.10020900866948,
+        "wall_ms": 17.562749999342486,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 0,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 9.734916005982086,
+        "wall_ms": 16.764125000918284,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 0,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 10.740916011855006,
+        "wall_ms": 18.91141600208357,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 1,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 10.041708999779075,
+        "wall_ms": 17.880291998153552,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 1,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 10.15591699979268,
+        "wall_ms": 17.321041988907382,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 2,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 10.057249979581684,
+        "wall_ms": 17.228957993211225,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 2,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 10.957833990687504,
+        "wall_ms": 19.38883401453495,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 3,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 10.228875005850568,
+        "wall_ms": 18.384791008429602,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 3,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 10.757165990071371,
+        "wall_ms": 19.417000003159046,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 4,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 10.611708014039323,
+        "wall_ms": 19.315917015774176,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 4,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 10.320291010430083,
+        "wall_ms": 18.00266600912437,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 5,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 10.28841600054875,
+        "wall_ms": 17.737499991199,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 5,
+        "prompt": 2
+      },
+      {
+        "ttft_ms": 10.697292018448934,
+        "wall_ms": 18.830834014806896,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 98.21409225463867,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189,
+          3189
+        ],
+        "trial": 6,
+        "prompt": 1
+      },
+      {
+        "ttft_ms": 10.1812909997534,
+        "wall_ms": 25.491875014267862,
+        "retained_mib": 16.0,
+        "peak_mlx_mib": 105.35671997070312,
+        "reused_tokens": 4096,
+        "generated_ids": [
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850,
+          4850
+        ],
+        "trial": 6,
+        "prompt": 2
+      }
+    ]
+  }
+}

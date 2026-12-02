@@ -1,8 +1,69 @@
 # Metallic
 
-M1 Max / MLX kernels and local runners for **Inkling 2 Mini + DSpark**, shared-document inference, and **large-vocabulary output-head fine-tuning**. See [the latest optimizations, benchmarks and commands](OPTIMIZATIONS.md), including training on real Inkling features and loading the resulting adapter. It doesn't patch MLX, replace a Metal driver, change checkpoint files, install a service, or change the `mlx-dspark` default. The existing Python environment on this Mac is sufficient.
+Metallic is an M1 Max–tuned collection of Metal compute kernels for MLX. It has a model-neutral **MLX-LM** runner for text models and a separate **Inkling 2 Mini + DSpark** integration. It doesn't replace MLX or the Metal driver, patch installed packages, or change checkpoint files. See [Inkling optimizations and benchmarks](OPTIMIZATIONS.md) for the shared-document and output-head experiments.
 
-## Try it on this Mac
+## MLX-LM inference and training (no Inkling required)
+
+Install with `python -m pip install '.[lm]'`, or on the development Mac use `P="$HOME/.venvs/mlx/bin/python"` from this checkout. `--model` accepts a local MLX-LM checkpoint or a Hugging Face repo; set `HF_HUB_OFFLINE=1` for local/cached-only runs.
+
+```sh
+P=python  # or the MLX environment above
+MODEL=/path/to/mlx-checkpoint
+
+# Stock MLX-LM generation, with no custom projections or drafter.
+"$P" -m metallic.lm generate --model "$MODEL" --prompt 'Why does ice float?' --stats
+
+# LoRA on a dense base; the same command is QLoRA on a supported quantized base.
+"$P" -m metallic.lm train --model "$MODEL" --data ./data --output ./my-adapter --steps 10
+"$P" -m metallic.lm generate --model "$MODEL" --adapter ./my-adapter --prompt 'Why does ice float?'
+
+# Update the whole model. Start with a small dense checkpoint.
+"$P" -m metallic.lm train --model "$MODEL" --data ./data --output ./full-weights --tune full --steps 10
+```
+
+Use `--chat` for models with a chat template. Training expects `train.jsonl` and optionally `valid.jsonl` in `--data`: records are `{"text":"…"}`, `{"prompt":"…","completion":"…"}`, or `{"messages":[…]}`. For chat or prompt/completion records, `--mask-prompt` supervises the completion without removing the prompt from context. Padding is excluded from the loss. MLX-LM batches/truncates sequences; use `--max-seq-length` and `--batch-size` to manage memory.
+
+Both training modes require a new output directory and write stock MLX-LM `adapter_config.json` and `adapters.safetensors`. In full mode the latter contains **all trained weights**, not a low-rank delta. Reload either with `generate --model "$MODEL" --adapter <output>` using the same base checkpoint. The artifact does not contain a tokenizer or optimizer state. For an existing `mlx_lm.tuner.train` call, pass `loss=metallic.lm.make_training_loss("auto")`.
+
+### Reuse a shared document
+
+Repeat `--prompt` to keep the model resident across independent requests. For long shared documents, opt into prefix reuse:
+
+```sh
+"$P" -m metallic.lm generate --model "$MODEL" --preamble document.txt \
+  --prompt 'Summarize the key findings.' --prompt 'What limitations are reported?' \
+  --prefix-cache-mib 512 --stats
+```
+
+The first request can save one snapshot of **complete stock prefill chunks** (default 2,048 tokens) shared by all rendered token sequences. Later requests verify the exact token IDs and prefill only the remaining suffix. Short prefixes, caches over budget, and rotating, quantized or mixed cache types use ordinary generation. The budget covers retained KV tensors, not total MLX memory. This is in-process only; no state is persisted or passed between models. Keep `--prefill-step-size` the same when comparing outputs or performance.
+
+On this M1 Max, a warmed 4,096-token prefix cut time to first token from **70.6 to 10.3 ms** on a random-weight BF16 Llama fixture, with identical generated IDs in all 21 paired requests. See [method and raw samples](RESEARCH.md#shared-prefix-inference). This skips repeated prefill, not the generation of new tokens.
+
+For long contexts where KV memory dominates, `generate` also exposes MLX-LM's quantized KV cache (`--kv-bits 4` or `8`, `--kv-group-size 64`) and defaults `--quantized-kv-start` to **post-prefill** (`len(prompt)`). Quantizing after prefill keeps MLX's fused FlashAttention during prefill—avoiding the ~2× TTFT and ~3× peak-memory penalty measured when quantizing during prefill at 16K context—while retaining 3.56× smaller 4-bit KV and +4% faster 16K decode. See [long-context KV measurements](RESEARCH.md#long-context-kv-cache-quantization).
+
+### Choose or benchmark the loss backend
+
+`train --loss-backend auto` (default) selects the Metal cross-entropy kernel on M1 Max / MLX 0.32.5 for BF16 and FP16 logits in the measured winning region (`rows >= 256` with `vocab >= 65,536`, or `rows >= 128` with `vocab >= 128,000`, covering MLX-LM's `32k` and `max_seq_length - 1` shifted batch lengths) for both dense and quantized checkpoints, and uses native MLX otherwise. `native` is the stock-operator control with the same FP32 loss and masking contract. `metal` requires a Metal GPU and explicitly enables the custom first-order backward even on unprofiled shapes. `cce` enables **Cut Cross-Entropy** ([`metallic/cce.py`](metallic/cce.py)), fusing the verified dense output-head projection (`H @ W^T`) with streaming log-sum-exp so `[batch, seq, vocab]` logits and `dlogits` are never materialized. This setting only affects training; inference uses stock MLX-LM model arithmetic.
+
+```sh
+"$P" -m metallic.bench_loss --rows 512 --vocab 128256 151936 200058 --softcap 0
+"$P" -m metallic.bench_cce --mode both --tune both --rows 512 --dim 1024 --vocab 151936 --supervised-fraction 0.25
+```
+
+`bench_loss` compares compiled loss + backward, not an end-to-end step, and prints the auto selection. With 4-wide vectorized gradients and early-exit masked rows, this Mac measured **1.95–2.21×** across 256–1,024 BF16 rows (including `511` and `1,023`) for wide vocabularies at 100% valid targets, and **2.55–3.80×** with 50% masked rows. For `--loss-backend cce` at `T=512, D=1024, V=151,936`, LoRA head step memory dropped **25.6×** (`+955 → +37.3 MiB`); with 25% supervised tokens (`--mask-prompt`), complete LoRA Adam steps ran **1.25× faster** (`62.2 → 50.0 ms`) using **3.4× less step memory** (`+1,297 → +382 MiB`), while 100%-supervised batches trade wall time (`62.4 → 99.6 ms`) for the memory savings. See [the measurements and notes](RESEARCH.md). The offline tests use tiny local Llama, Qwen2, and Gemma2 checkpoints, including a 4-bit QLoRA fixture; they do not require downloading weights.
+
+### Benchmark a complete optimizer step
+
+```sh
+"$P" -m metallic.bench_lm_step --seq 128 --warmup 3 --repeats 8
+"$P" -m metallic.bench_lm_step --seq 512 --warmup 3 --repeats 8
+```
+
+This A/B covers forward, loss, backward and an Adam update, using identical initialized models, inputs and optimizer settings and alternating run order, while verifying step-1 gradient parity (`rel_L2 <= 5e-3`), per-step loss parity, and multi-step parameter displacement (`rel_L2 <= 5e-2`). It excludes checkpoint loading, tokenization, warm-up and saving. The default offline workloads are random-weight Llama fixtures (dense BF16 and 4-bit base), with synthetic tokens and LoRA on two layers. A compatible cached MLX-LM checkpoint can be passed with `--model /path/to/checkpoint --base dense` (or `--base 4bit`).
+
+On this M1 Max, both dense LoRA and 4-bit QLoRA pass all gradient, loss, and update parity checks: **1.154×** dense (`6.76 → 5.86 ms`) and **1.075×** 4-bit QLoRA (`11.75 → 10.92 ms`) at `seq=128` ([report](results/m1max-lm-step.json)), and **1.187×** dense (`20.57 → 17.33 ms`) and **1.150×** 4-bit QLoRA (`25.87 → 22.49 ms`) at `seq=512` ([report](results/m1max-lm-step-512.json)). See [the Adam zero-crossing parity analysis](RESEARCH.md#4-bit-qlora-and-adam-zero-crossing-parity-diagnosis). These fixture measurements do not establish convergence on a pretrained checkpoint.
+
+## Try Inkling on this Mac
 
 ```sh
 cd ~/metallic
@@ -54,7 +115,8 @@ The LoRA experiment includes frozen base projection, adapter forward/backward an
 - [`metallic/matmul.py`](metallic/matmul.py): split-K, SIMD-group 8×8 multiply-accumulate for skinny BF16 matrix products. It unpacks BF16 bits into FP32 on the M1 GPU and reuses each weight tile across up to eight verify rows. No persistent repacking, activation quantization, or FP16-range assumption. Generic loads support unaligned views; the model integration uses the aligned specialization on full tensors.
 - [`metallic/inkling.py`](metallic/inkling.py): a context manager replaces only supported dense Q/K/V/gate/output projections **on one eval-mode model**. Run it only on a privately owned model. Shapes `[3072,2304]`, `[1024,2304]` and `[2304,3072]`, batch 1, widths 2–8. Single-row decode, quantized modules, other shapes and training retain the stock path. Exiting restores the original modules, including after exceptions. The target verifier still checks the drafts, but **FP32 addition order differs**, so target logits and even greedy text can change. A finite parity test is not a guarantee.
 - [`metallic/spec.py`](metallic/spec.py) / [`metallic/policy.py`](metallic/policy.py): run plain greedy and stock/custom DSpark on identical prompts with fresh request caches. Record token-ID parity, not just elapsed time. A profile will not promote an arm with a mismatch against the selected control, or one that lacks three complete repeats. Control is plain greedy by default; `--match stock-dspark` compares the full token-sequence hashes to unmodified DSpark at the same cap. Under a 3% difference it prefers unmodified target arithmetic. It refuses profiles from a different recorded device, OS, MLX/runner version or checkpoint. A profile is opt-in and applies only to the tested workload family.
-- [`metallic/loss.py`](metallic/loss.py): tiled stable log-sum-exp (one max/sum pair per 256 classes), followed by a row reduction and a custom first-order VJP. No full-size FP32 probability or capped-logit buffer. The backward computes `p - one_hot(target)` and the softcap derivative directly into the logits gradient. FP16, BF16 and FP32 finite logits, int32 class IDs; out-of-range labels are masked. CPU uses native MLX. Not a fused *projection* + loss: the caller still provides the logits.
+- [`metallic/loss.py`](metallic/loss.py): tiled stable log-sum-exp (one max/sum pair per 256 classes, early-exiting masked rows), followed by a row reduction and a 4-wide vectorized custom first-order VJP. No full-size FP32 probability or capped-logit buffer. The backward computes `p - one_hot(target)` and the softcap derivative directly into the logits gradient. FP16, BF16 and FP32 finite logits, int32 class IDs; out-of-range labels are masked. CPU uses native MLX.
+- [`metallic/cce.py`](metallic/cce.py): fused linear projection + streaming cross-entropy (Cut Cross-Entropy) for verified dense heads (Llama, Qwen2/3, Gemma 2/3, Phi-3). Tiles `H @ W^T` in threadgroup memory with `simdgroup_matrix` MMA, skips all-masked 64-row tiles, and recomputes tile probabilities in atomic-free first-order `dH` / `dW` kernels without allocating `[T, V]` logits or `dlogits`. MLX lazy DCE skips `dW` automatically when `W` is frozen (LoRA). Opt-in via `train --loss-backend cce` or `linear_cross_entropy(hidden, weight, targets, softcap=0.0)`.
 - [`metallic/projection.py`](metallic/projection.py): separate exact-order vocabulary-head experiment. It didn't beat the already fast installed BF16 head across verify widths; **not enabled**. [Head sweep](results/head-sweep.json) and [attention shape sweep](results/matmul-sweep.json).
 
 ## Use in a training loop

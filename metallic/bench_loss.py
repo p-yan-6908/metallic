@@ -5,7 +5,8 @@ from pathlib import Path
 
 import mlx.core as mx
 
-from .loss import cross_entropy, reference
+from .dispatch import loss_backend
+from .loss import cross_entropy
 from .timing import device_info, interleaved
 
 
@@ -20,7 +21,8 @@ def run(a):
             def make(f):
                 def obj(z,ids): return f(z,ids,c).mean()
                 return mx.compile(mx.value_and_grad(obj))
-            stock, custom = make(reference),make(cross_entropy)
+            stock = make(lambda z, ids, cap: cross_entropy(z, ids, cap, backend='native'))
+            custom = make(lambda z, ids, cap: cross_entropy(z, ids, cap, backend='metal'))
             l0,g0=stock(x,y); l1,g1=custom(x,y)
             if not mx.allclose(l0,l1,rtol=2e-5,atol=2e-5).item() or not mx.allclose(g0.astype(mx.float32),g1.astype(mx.float32),rtol=0.01,atol=1e-7).item():
                 raise ArithmeticError('value or gradient check failed')
@@ -34,10 +36,11 @@ def run(a):
                 calls['bounded']=lambda:bounded(x,y)
             del g0,g1
             res=interleaved(calls,a.repeats,a.inner)
-            out['results'][f'v{v}_cap{c:g}']=res
+            selected = loss_backend(x.shape, x.dtype, c)
+            out['results'][f'v{v}_cap{c:g}']={**res, 'auto_backend':selected}
             if 'bounded' in res: print(f'bounded: {res["bounded"]["median_ms"]:.3f} ms',flush=True)
             speed=res['mlx_compiled']['median_ms']/res['metallic']['median_ms']
-            print(f'v={v} cap={c:g}: MLX {res["mlx_compiled"]["median_ms"]:.3f} ms, Metallic {res["metallic"]["median_ms"]:.3f} ms, {speed:.2f}x',flush=True)
+            print(f'v={v} cap={c:g}: MLX {res["mlx_compiled"]["median_ms"]:.3f} ms, Metallic {res["metallic"]["median_ms"]:.3f} ms, {speed:.2f}x (auto: {selected})',flush=True)
     if a.json: Path(a.json).write_text(json.dumps(out,indent=2)+'\n')
 
 

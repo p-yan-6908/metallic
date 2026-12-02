@@ -1,3 +1,4 @@
+from importlib.util import find_spec
 import unittest
 from types import SimpleNamespace
 import mlx.core as mx
@@ -9,6 +10,7 @@ def make_ctx(): return [SimpleNamespace(k=mx.arange(3),v=mx.arange(3))]
 
 
 class PrefixTests(unittest.TestCase):
+    @unittest.skipUnless(find_spec("mlx_dspark") is not None, "optional mlx-dspark not installed")
     def test_exact_token_key_and_isolated_target_and_draft(self):
         p=PrefixMemo(make_target,make_ctx,tokens=3,mib=1)
         first=[7,3,4,90]; plan=p.plan(first); self.assertEqual(plan['prefill_marks'],[3])
@@ -21,6 +23,7 @@ class PrefixTests(unittest.TestCase):
         bad['on_prefill'](make_target(),make_ctx(),3); self.assertNotIn('reuse_len',p.plan(first))
         self.assertEqual(p.plan([7,4,3]),{}); p.clear(); self.assertIsNone(p.key); self.assertEqual(p.nbytes,0)
 
+    @unittest.skipUnless(find_spec("mlx_dspark") is not None, "optional mlx-dspark not installed")
     def test_zero_budget_and_preallocation_limit(self):
         p=PrefixMemo(make_target,tokens=2,mib=0); self.assertEqual(p.plan([1,2,3]),{'prefill_marks':[2]})
         p=PrefixMemo(make_target,tokens=2,mib=1); save=p.plan([1,2,3])['on_prefill']

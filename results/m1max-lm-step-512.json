@@ -1,0 +1,271 @@
+{
+  "environment": {
+    "device": "Apple M1 Max",
+    "mlx": "0.32.5",
+    "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.13.18",
+    "mlx_lm": "0.32.3.dev28+ge2b5bbd3b"
+  },
+  "input": "random-weight Llama fixture",
+  "settings": {
+    "base": [
+      "dense",
+      "4bit"
+    ],
+    "tune": "lora",
+    "seq": 512,
+    "batch": 1,
+    "vocab": 151936,
+    "rank": 8,
+    "warmup": 3,
+    "repeats": 8,
+    "seed": 91,
+    "loss_atol": 0.005,
+    "grad_rtol": 0.005,
+    "update_rtol": 0.05
+  },
+  "results": [
+    {
+      "base": "dense",
+      "vocab": 151936,
+      "logit_dtype": "mlx.core.bfloat16",
+      "auto": "metal",
+      "median_ms": {
+        "native": 20.5721875,
+        "metal": 17.334083
+      },
+      "step1_grad_rel_l2": 0.001933194443165755,
+      "update_rel_l2": 0.03249747123360439,
+      "peak_trainable_abs_difference": 0.008413765579462051,
+      "max_parameter_movement": {
+        "native": 0.006319871172308922,
+        "metal": 0.00631964486092329
+      },
+      "update_check_passed": true,
+      "speedup": 1.1868056418098378,
+      "samples": {
+        "native": [
+          {
+            "ms": 20.623292,
+            "loss": 12.360753059387207,
+            "tokens": 384,
+            "peak_active_mib": 1151.9690399169922
+          },
+          {
+            "ms": 20.605291,
+            "loss": 12.327729225158691,
+            "tokens": 384,
+            "peak_active_mib": 1151.9690399169922
+          },
+          {
+            "ms": 20.604958,
+            "loss": 12.290396690368652,
+            "tokens": 384,
+            "peak_active_mib": 1151.9690399169922
+          },
+          {
+            "ms": 20.567166,
+            "loss": 12.247754096984863,
+            "tokens": 384,
+            "peak_active_mib": 1151.9690399169922
+          },
+          {
+            "ms": 20.577209,
+            "loss": 12.200508117675781,
+            "tokens": 384,
+            "peak_active_mib": 1151.9690399169922
+          },
+          {
+            "ms": 20.534541,
+            "loss": 12.14879322052002,
+            "tokens": 384,
+            "peak_active_mib": 1151.9690399169922
+          },
+          {
+            "ms": 20.5535,
+            "loss": 12.091106414794922,
+            "tokens": 384,
+            "peak_active_mib": 1151.9690399169922
+          },
+          {
+            "ms": 20.533959,
+            "loss": 12.032919883728027,
+            "tokens": 384,
+            "peak_active_mib": 1151.9690399169922
+          }
+        ],
+        "metal": [
+          {
+            "ms": 17.356,
+            "loss": 12.360801696777344,
+            "tokens": 384,
+            "peak_active_mib": 561.8435592651367
+          },
+          {
+            "ms": 17.308125,
+            "loss": 12.327945709228516,
+            "tokens": 384,
+            "peak_active_mib": 561.8435592651367
+          },
+          {
+            "ms": 17.276083,
+            "loss": 12.290443420410156,
+            "tokens": 384,
+            "peak_active_mib": 561.8435592651367
+          },
+          {
+            "ms": 17.386917,
+            "loss": 12.248087882995605,
+            "tokens": 384,
+            "peak_active_mib": 561.8435592651367
+          },
+          {
+            "ms": 17.287958,
+            "loss": 12.200604438781738,
+            "tokens": 384,
+            "peak_active_mib": 561.8435592651367
+          },
+          {
+            "ms": 17.352334,
+            "loss": 12.148765563964844,
+            "tokens": 384,
+            "peak_active_mib": 561.8435592651367
+          },
+          {
+            "ms": 17.332916,
+            "loss": 12.091846466064453,
+            "tokens": 384,
+            "peak_active_mib": 561.8435592651367
+          },
+          {
+            "ms": 17.33525,
+            "loss": 12.032310485839844,
+            "tokens": 384,
+            "peak_active_mib": 561.8435592651367
+          }
+        ]
+      }
+    },
+    {
+      "base": "4bit",
+      "vocab": 151936,
+      "logit_dtype": "mlx.core.bfloat16",
+      "auto": "metal",
+      "median_ms": {
+        "native": 25.8685,
+        "metal": 22.487917000000003
+      },
+      "step1_grad_rel_l2": 2.4481515971085513e-08,
+      "update_rel_l2": 0.013216114545693079,
+      "peak_trainable_abs_difference": 0.0038656853139400482,
+      "max_parameter_movement": {
+        "native": 0.006319283973425627,
+        "metal": 0.006319134030491114
+      },
+      "update_check_passed": true,
+      "speedup": 1.1503288632735524,
+      "samples": {
+        "native": [
+          {
+            "ms": 25.995,
+            "loss": 12.356315612792969,
+            "tokens": 384,
+            "peak_active_mib": 1033.4260711669922
+          },
+          {
+            "ms": 25.850833,
+            "loss": 12.323619842529297,
+            "tokens": 384,
+            "peak_active_mib": 1033.4260711669922
+          },
+          {
+            "ms": 25.878459,
+            "loss": 12.28697681427002,
+            "tokens": 384,
+            "peak_active_mib": 1033.4260711669922
+          },
+          {
+            "ms": 25.816625,
+            "loss": 12.245112419128418,
+            "tokens": 384,
+            "peak_active_mib": 1033.4260711669922
+          },
+          {
+            "ms": 25.971625,
+            "loss": 12.198196411132812,
+            "tokens": 384,
+            "peak_active_mib": 1033.4260711669922
+          },
+          {
+            "ms": 25.869875,
+            "loss": 12.146743774414062,
+            "tokens": 384,
+            "peak_active_mib": 1033.4260711669922
+          },
+          {
+            "ms": 25.867125,
+            "loss": 12.091322898864746,
+            "tokens": 384,
+            "peak_active_mib": 1033.4260711669922
+          },
+          {
+            "ms": 25.821084,
+            "loss": 12.033108711242676,
+            "tokens": 384,
+            "peak_active_mib": 1033.4260711669922
+          }
+        ],
+        "metal": [
+          {
+            "ms": 22.71325,
+            "loss": 12.355711936950684,
+            "tokens": 384,
+            "peak_active_mib": 432.3416061401367
+          },
+          {
+            "ms": 22.451291,
+            "loss": 12.323497772216797,
+            "tokens": 384,
+            "peak_active_mib": 443.2283248901367
+          },
+          {
+            "ms": 22.593416,
+            "loss": 12.286991119384766,
+            "tokens": 384,
+            "peak_active_mib": 443.2283248901367
+          },
+          {
+            "ms": 22.496417,
+            "loss": 12.244868278503418,
+            "tokens": 384,
+            "peak_active_mib": 443.2283248901367
+          },
+          {
+            "ms": 22.45225,
+            "loss": 12.198092460632324,
+            "tokens": 384,
+            "peak_active_mib": 443.2283248901367
+          },
+          {
+            "ms": 22.4765,
+            "loss": 12.146397590637207,
+            "tokens": 384,
+            "peak_active_mib": 443.2283248901367
+          },
+          {
+            "ms": 22.479417,
+            "loss": 12.091255187988281,
+            "tokens": 384,
+            "peak_active_mib": 443.2283248901367
+          },
+          {
+            "ms": 22.522917,
+            "loss": 12.03347396850586,
+            "tokens": 384,
+            "peak_active_mib": 443.2283248901367
+          }
+        ]
+      }
+    }
+  ]
+}
