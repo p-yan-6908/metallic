@@ -170,6 +170,118 @@ class CCETests(unittest.TestCase):
         with self.assertRaises(TypeError):
             quantized_linear_cross_entropy(h, qw.astype(mx.int32), qs, qb, y)
 
+    def test_fp16_scaling_stress_partial_masks_and_q_non64_dims(self):
+        mx.random.seed(99)
+        # 1. FP16 tiny-probability & high-logit stress (would underflow unscaled half DP)
+        for vocab, scale, label in ((8192, 0.2, "large_vocab_tiny_p"), (1024, 1.5, "high_logit_range")):
+            with self.subTest(case=label):
+                h = mx.random.normal((128, 128), dtype=mx.float16) * scale
+                w = mx.random.normal((vocab, 128), dtype=mx.float16) * scale
+                y = mx.random.randint(0, vocab, (128,), dtype=mx.int32)
+                mx.eval(h, w, y)
+                l0, (dh0, dw0) = mx.value_and_grad(
+                    lambda a, b: reference(a, b, y).mean(), argnums=(0, 1),
+                )(h, w)
+                l1, (dh1, dw1) = mx.value_and_grad(
+                    lambda a, b: linear_cross_entropy(a, b, y).mean(), argnums=(0, 1),
+                )(h, w)
+                mx.eval(l0, dh0, dw0, l1, dh1, dw1)
+                self.assertLessEqual(abs(l0.item() - l1.item()), 1e-3)
+                for g0, g1 in ((dh0, dh1), (dw0, dw1)):
+                    self.assertTrue(mx.all(mx.isfinite(g1)).item())
+                    diff = mx.sqrt(mx.sum((g0.astype(mx.float32) - g1.astype(mx.float32)) ** 2)).item()
+                    norm = max(mx.sqrt(mx.sum(g0.astype(mx.float32) ** 2)).item(), 1e-8)
+                    self.assertLessEqual(diff / norm, 2e-3)
+
+        # 2. Mixed masked tiles + zero cotangent + filter_eps skipping all tiles (lazy first_write exit zeroing)
+        for dtype in (mx.bfloat16, mx.float16):
+            with self.subTest(dtype=dtype, case="mixed_masks_and_lazy_zero"):
+                h = mx.random.normal((192, 128), dtype=dtype) * 0.2
+                w = mx.random.normal((256, 128), dtype=dtype) * 0.2
+                # Tile 0 all masked, tile 1 valid, tile 2 all masked
+                y = mx.concatenate([
+                    mx.full((64,), -100, dtype=mx.int32),
+                    mx.random.randint(0, 256, (64,), dtype=mx.int32),
+                    mx.full((64,), 999, dtype=mx.int32),
+                ])
+                mx.eval(h, w, y)
+                l0, (dh0, dw0) = mx.value_and_grad(
+                    lambda a, b: reference(a, b, y).sum(), argnums=(0, 1),
+                )(h, w)
+                l1, (dh1, dw1) = mx.value_and_grad(
+                    lambda a, b: linear_cross_entropy(a, b, y).sum(), argnums=(0, 1),
+                )(h, w)
+                mx.eval(l0, dh0, dw0, l1, dh1, dw1)
+                self.assertLessEqual(abs(l0.item() - l1.item()), 1e-3)
+                tol = 1e-2 if dtype == mx.bfloat16 else 2e-3
+                for g0, g1 in ((dh0, dh1), (dw0, dw1)):
+                    diff = mx.sqrt(mx.sum((g0.astype(mx.float32) - g1.astype(mx.float32)) ** 2)).item()
+                    norm = max(mx.sqrt(mx.sum(g0.astype(mx.float32) ** 2)).item(), 1e-8)
+                    self.assertLessEqual(diff / norm, tol)
+                self.assertTrue((dh1[:64] == 0).all().item())
+                self.assertTrue((dh1[128:] == 0).all().item())
+
+                # Zero loss scale -> zero cotangent (tests rmax=0 / cmax=0)
+                _, (dhz, dwz) = mx.value_and_grad(
+                    lambda a, b: linear_cross_entropy(a, b, y).sum() * 0.0, argnums=(0, 1),
+                )(h, w)
+                mx.eval(dhz, dwz)
+                self.assertTrue((dhz == 0).all().item())
+                self.assertTrue((dwz == 0).all().item())
+
+                # filter_eps > 1 skips every tile -> must return exact zeros, not uninitialized memory
+                _, (dhf, dwf) = mx.value_and_grad(
+                    lambda a, b: linear_cross_entropy(a, b, y, filter_eps=10.0).mean(), argnums=(0, 1),
+                )(h, w)
+                mx.eval(dhf, dwf)
+                self.assertTrue((dhf == 0).all().item())
+                self.assertTrue((dwf == 0).all().item())
+
+                # Quantized all-filtered + all-masked in BF16 and FP16
+                qw, qs, qb = mx.quantize(w, group_size=64, bits=4)
+                mx.eval(qw, qs, qb)
+                _, qdhf = mx.value_and_grad(
+                    lambda a: quantized_linear_cross_entropy(a, qw, qs, qb, y, filter_eps=10.0).mean()
+                )(h)
+                mx.eval(qdhf)
+                self.assertTrue((qdhf == 0).all().item())
+
+        # 3. Quantized non-multiple-of-64 D (gs=32, D=32 and D=96) across 2/4/8-bit in BF16 & FP16
+        for dtype, tol_g in ((mx.bfloat16, 1.5e-2), (mx.float16, 3e-3)):
+            for bits in (2, 4, 8):
+                for dim in (32, 96):
+                    with self.subTest(dtype=dtype, bits=bits, dim=dim):
+                        vocab = 195
+                        h = mx.random.normal((71, dim), dtype=dtype) * 0.2
+                        wf = mx.random.normal((vocab, dim), dtype=dtype) * 0.2
+                        qw, qs, qb = mx.quantize(wf, group_size=32, bits=bits)
+                        y = mx.random.randint(-10, vocab + 10, (71,), dtype=mx.int32)
+                        mx.eval(h, qw, qs, qb, y)
+                        l0, dh0 = mx.value_and_grad(
+                            lambda x: quantized_reference(x, qw, qs, qb, y, group_size=32, bits=bits).mean()
+                        )(h)
+                        l1, dh1 = mx.value_and_grad(
+                            lambda x: quantized_linear_cross_entropy(x, qw, qs, qb, y, group_size=32, bits=bits).mean()
+                        )(h)
+                        mx.eval(l0, dh0, l1, dh1)
+                        self.assertLessEqual(abs(l0.item() - l1.item()), 2e-3)
+                        diff = mx.sqrt(mx.sum((dh0.astype(mx.float32) - dh1.astype(mx.float32)) ** 2)).item()
+                        norm = max(mx.sqrt(mx.sum(dh0.astype(mx.float32) ** 2)).item(), 1e-8)
+                        self.assertLessEqual(diff / norm, tol_g)
+
+        # 4. Tiny boundary shapes: M=1, V=1, D=1 in BF16 & FP16
+        for dtype in (mx.bfloat16, mx.float16):
+            with self.subTest(dtype=dtype, case="tiny_1x1x1"):
+                h = mx.array([[0.5]], dtype=dtype)
+                w = mx.array([[0.25]], dtype=dtype)
+                y = mx.array([0], dtype=mx.int32)
+                l0, (dh0, dw0) = mx.value_and_grad(lambda a, b: reference(a, b, y).sum(), argnums=(0, 1))(h, w)
+                l1, (dh1, dw1) = mx.value_and_grad(lambda a, b: linear_cross_entropy(a, b, y).sum(), argnums=(0, 1))(h, w)
+                mx.eval(l0, dh0, dw0, l1, dh1, dw1)
+                self.assertLessEqual(abs(l0.item() - l1.item()), 1e-4)
+                self.assertLessEqual(mx.max(mx.abs(dh0.astype(mx.float32) - dh1.astype(mx.float32))).item(), 1e-3)
+                self.assertLessEqual(mx.max(mx.abs(dw0.astype(mx.float32) - dw1.astype(mx.float32))).item(), 1e-3)
+
     @unittest.skipUnless(find_spec("mlx_lm") is not None, "requires the MLX-LM extra")
     def test_extract_lm_head_and_model_parity(self):
         from mlx_lm.models import gemma2, llama, qwen2

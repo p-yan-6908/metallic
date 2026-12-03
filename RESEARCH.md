@@ -88,6 +88,48 @@ Per [arXiv:2411.09009 §3.2](https://arxiv.org/abs/2411.09009), skipping the `DP
 "$P" -m metallic.bench_cce --base 4bit --rows 512 --dim 1024 --vocab 151936 --supervised-fraction 0.25
 ```
 
+### CCE v2: register-direct online LSE/DP, row/column-scaled FP16 MMA, vectorized QLoRA, and dW scheduling
+
+Profiling the v1 CCE kernels above on M1 Max (`T=512, D=1024, V=151,936`) exposed five large overheads: (1) per-K-step 64-bit row-offset multiplies inside `d0` loops capped GEMM throughput at `6.50 TFLOPS` vs native MLX's `7.79 TFLOPS`; (2) `sh.Cs` round-trips added `32` barriers per forward chunk and `8` barriers + scalar BF16 RMWs per `bwd_dw` `d0` tile (`bwd_dw` took `91.5 ms`, with `63.7 ms` in Phase 2 alone); (3) all FP16 inputs fell back to `BM=32` FP32 MMA (`57 / 148 / 198 ms`) to avoid small-probability FP16 underflow; (4) quantized weight loaders issued scalar `uint32_t` loads and scalar threadgroup stores while reloading `scales`/`biases` 2–4× per group; and (5) launching `bwd_dh` and `bwd_dw` with no graph dependency allowed Metal to overlap them on the same 32 GPU cores during full fine-tuning steps, adding `+30–40 ms` spikes.
+
+[`metallic/cce.py`](metallic/cce.py) addresses all five while preserving full `metal::precise::exp` multi-step parity and `constant`/`device` address-space safety down to `1×1×1` inputs:
+
+1. **Hoisted K-loop pointers & `4 KiB` `As[64][16]` / `Bs[64][16]`:** removes 64-bit multiplies from the inner `BK=16` loop (`6.50 → 7.40 TFLOPS` BF16, `7.07 → 8.09 TFLOPS` FP16).
+2. **Register-direct online LSE & `DP` / pre-transposed `DPT`:** computes online `(m, z)` via 2-shuffle row reductions (`simd_shuffle_xor` masks `1, 8`) and writes `DP`/`DPT` directly from `acc[i][j].thread_elements()`, eliminating `sh.Cs` (`32 → 1` forward barrier, `8 → 1` backward Phase-1 barrier).
+3. **Batched `bfloat2`/`half2` `bwd_dw` epilogue + lazy `first_write`:** eliminates all `8` epilogue barriers per `d0` tile and skips upfront `311 MiB` `dw` / `32 MiB` `dh_part` zeroing on active tiles (`bwd_dw` BF16 `91.5 → 53.1 ms`, **1.72×**).
+4. **Row/column-scaled `half` MMA for FP16 (dense and quantized):** forward runs lossless `half` MMA with FP32 accumulators; `bwd_dh` scales each `DP` row by `512 / row_max` and `bwd_dw` scales each `DPT` row by `512 / col_max` (via 3-shuffle column reductions `xor 2, 4, 16`), preserving full 11-bit mantissa down to `1e-30` (`dh rel_L2 = 0.0` on `head/lora`, `2.7e-5` on `head/full`, `2.8e-4` on 4-bit QLoRA) while cutting FP16 time **2.69–3.19×** dense and **1.70×** QLoRA.
+5. **Unified vectorized `BK=32` 16-weight/thread QLoRA loaders (2/4/8-bit, `gs ∈ {32, 64, 128}`):** each thread loads 16 packed weights (`uint32_t` / `uint2` / `uint4`) + one `scale`/`bias` pair and emits `4× bfloat4`/`half4` threadgroup stores, cutting scale/bias loads 2–4× and K-loop barriers 2× across `Bs` and `Ws`.
+6. **Strict `dW`-after-`dH` ordering:** a zero-runtime-cost 1-element `dh[:1]` input on `bwd_dw` forces Metal to finish `bwd_dh` (and free `dh_part`) before launching `bwd_dw`, eliminating full-step contention spikes (`205.5 → 162.4 ms`) while keeping `dW` 100% pruned by MLX when `W` is frozen (LoRA).
+
+**Negative M1 Max findings (tested and rejected):**
+- **`metal::fast::exp2` (and Cody-Waite `fast::exp2`):** saved `~2 ms`/kernel (`127.4` vs `133.9 ms` `head/full`), but FP32 rounding of the `exp2` argument at `score - lse ≈ -20` accumulated `0.057` loss drift by step 5 of full BF16 Adam (failing `bench_cce`'s `0.02` gate). Keeping `metal::precise::exp` held 7-step drift to `<= 0.0072` (tighter than v1's `0.0095`).
+- **Apple G13 64-register occupancy cliff:** hoisting 4 extra 64-bit pointers (`dw_rptr[4]` or `h00..h11`) alongside `acc[4][4]` crossed the register tier (`+6.3 to +10.7 ms`), and overlapping `bfloat2 c_buf[4][4]` loads with the `mm=32` MMA loop spilled (`+7.0 ms`).
+- **Larger `DP` batching (`BN_BATCH / BM_BATCH = 2, 3`, `20–28 KiB` TG memory):** cut RMW traffic 2–3× but dropped occupancy from 2 → 1 TG/core (`bwd_dh` `55 → 70 ms`, `bwd_dw` `60 → 75 ms`).
+- **Double-buffered `As[2], Bs[2]` and register-prefetched GEMM:** slower than single-buffered hoisted `64×64×16` (`24.65` vs `21.52 ms` BF16).
+
+**Direct interleaved A/B vs v1 CCE (`eaa0baa`) and stock MLX** (M1 Max, MLX 0.32.5, `T=512, D=1024, V=151,936`, 7 shuffled trials for heads; official `bench_cce` reports in [dense 100%](results/m1max-cce-v2-512-full.json), [dense 25%](results/m1max-cce-v2-512-masked25.json), [dense FP16](results/m1max-cce-v2-512-fp16.json), [Q4 100%](results/m1max-cce-v2-qlora-full.json), [Q4 25%](results/m1max-cce-v2-qlora-masked25.json), and [Q4 FP16](results/m1max-cce-v2-qlora-fp16.json)):
+
+| Workload (`T=512, D=1024, V=151,936`) | Native MLX | v1 CCE (`eaa0baa`) | **v2 CCE** | vs v1 | vs Native |
+|---|---:|---:|---:|---:|---:|
+| Dense BF16 Head LoRA, 100% sup | 50.8 ms (+955 MiB) | 88.2 ms | **81.0 ms (+37.3 MiB)** | **1.09×** | 0.63× (25.6× less MiB) |
+| Dense BF16 Head LoRA, 25% sup | 50.8 ms (+955 MiB) | 38.6 ms | **33.9 ms (+37.3 MiB)** | **1.14×** | **1.50×** (25.6× less MiB) |
+| Dense BF16 Head Full, 100% sup | 70.5 ms (+1252 MiB) | 176.7 ms | **133.9 ms (+334 MiB)** | **1.32×** | 0.53× (3.7× less MiB) |
+| Dense BF16 Head Full, 25% sup | 70.7 ms (+1252 MiB) | 61.2 ms | **47.2 ms (+334 MiB)** | **1.30×** | **1.50×** (3.7× less MiB) |
+| Dense BF16 LoRA Adam step, 100% / 25% | 62.0 / 62.2 ms | 99.6 / 50.0 ms | **92.3 / 45.3 ms** | **1.08× / 1.10×** | 0.67× / **1.37×** |
+| Dense BF16 Full Adam step, 100% / 25% | 93.6 / 94.0 ms | 209.1 / 83.6 ms | **162.4 / 72.4 ms** | **1.29× / 1.15×** | 0.58× / **1.30×** |
+| Dense FP16 Head LoRA, 100% sup | 51.5 ms (+955 MiB) | 204.0 ms | **75.7 ms (+37.3 MiB)** | **2.69×** | 0.68× (25.6× less MiB) |
+| Dense FP16 Head Full, 100% sup | 68.3 ms (+1252 MiB) | 395.8 ms | **123.8 ms (+334 MiB)** | **3.19×** | 0.55× (3.7× less MiB) |
+| 4-bit QLoRA BF16 Head, 100% / 25% | 64.2 / 64.3 ms | 101.5 / 44.1 ms | **88.8 / 37.8 ms** | **1.14× / 1.16×** | 0.72× / **1.70×** |
+| 4-bit QLoRA BF16 Adam step, 100% / 25% | 76.0 / 76.1 ms | 120.0 / 60.9 ms | **100.6 / 49.7 ms** | **1.19× / 1.23×** | 0.76× / **1.53×** |
+| 8-bit / 2-bit QLoRA BF16 Head, 100% | 63.9 / 64.1 ms | 109.0 / 98.6 ms | **88.5 / 88.2 ms** | **1.23× / 1.12×** | 0.72× / 0.73× |
+| 4-bit QLoRA FP16 Head, 100% sup | 58.1 ms (+891 MiB) | 135.2 ms | **79.6 ms (+37.3 MiB)** | **1.70×** | 0.73× (23.9× less MiB) |
+
+```sh
+"$P" -m metallic.bench_cce --mode both --tune both --rows 512 --dim 1024 --vocab 151936 --supervised-fraction 1.0
+"$P" -m metallic.bench_cce --mode head --tune both --dtype float16 --rows 512 --dim 1024 --vocab 151936
+"$P" -m metallic.bench_cce --base 4bit --mode head --dtype float16 --rows 512 --dim 1024 --vocab 151936
+```
+
 ## Long-context KV cache quantization and fused compressed-domain attention
 
 [`metallic/bench_lm_kv.py`](metallic/bench_lm_kv.py) benchmarks native MLX-LM BF16 KV against grouped 8-bit, 4-bit, and 2-bit KV (`group_size=64`) on a 16-layer BF16 Llama fixture (4 KV heads, `head_dim=64`, 64 generated tokens) across 4K, 8K, and 16K contexts.

@@ -1,0 +1,258 @@
+{
+  "environment": {
+    "device": "Apple M1 Max",
+    "mlx": "0.32.5",
+    "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.13.18",
+    "mlx_lm": "0.32.3.dev28+ge2b5bbd3b"
+  },
+  "settings": {
+    "mode": "head",
+    "tune": "both",
+    "base": "dense",
+    "group_size": 64,
+    "rows": 512,
+    "dim": 1024,
+    "vocab": 151936,
+    "softcap": 0.0,
+    "filter_eps": 0.0,
+    "dtype": "float16",
+    "supervised_fraction": 1.0,
+    "warmup": 2,
+    "repeats": 5,
+    "seed": 91
+  },
+  "head": [
+    {
+      "mode": "lora",
+      "base": "dense",
+      "rows": 512,
+      "supervised_rows": 512,
+      "dim": 1024,
+      "vocab": 151936,
+      "softcap": 0.0,
+      "filter_eps": 0.0,
+      "dtype": "float16",
+      "loss_diff_vs_fp32": 9.5367431640625e-07,
+      "grad_rel_l2_vs_fp32": {
+        "dh": 0.0
+      },
+      "median_ms": {
+        "native": 51.494792,
+        "metal": 48.564625,
+        "cce": 75.72125
+      },
+      "median_peak_mib": {
+        "native": 1255.010326385498,
+        "metal": 663.837963104248,
+        "cce": 337.08600997924805
+      },
+      "median_delta_mib": {
+        "native": 955.2583122253418,
+        "metal": 364.0859489440918,
+        "cce": 37.3339958190918
+      },
+      "speedup_vs_native": 0.6800573418954389,
+      "delta_memory_ratio_vs_native": 25.586822178215474,
+      "samples": {
+        "native": [
+          {
+            "ms": 51.914167,
+            "peak_active_mib": 1255.010326385498,
+            "delta_active_mib": 955.2583122253418
+          },
+          {
+            "ms": 51.826208,
+            "peak_active_mib": 1255.010326385498,
+            "delta_active_mib": 955.2583122253418
+          },
+          {
+            "ms": 51.396833,
+            "peak_active_mib": 1255.010326385498,
+            "delta_active_mib": 955.2583122253418
+          },
+          {
+            "ms": 51.494792,
+            "peak_active_mib": 1255.010326385498,
+            "delta_active_mib": 955.2583122253418
+          },
+          {
+            "ms": 50.2945,
+            "peak_active_mib": 1255.010326385498,
+            "delta_active_mib": 955.2583122253418
+          }
+        ],
+        "metal": [
+          {
+            "ms": 48.206958,
+            "peak_active_mib": 663.837963104248,
+            "delta_active_mib": 364.0859489440918
+          },
+          {
+            "ms": 48.805041,
+            "peak_active_mib": 663.837963104248,
+            "delta_active_mib": 364.0859489440918
+          },
+          {
+            "ms": 48.564625,
+            "peak_active_mib": 663.837963104248,
+            "delta_active_mib": 364.0859489440918
+          },
+          {
+            "ms": 49.19325,
+            "peak_active_mib": 663.837963104248,
+            "delta_active_mib": 364.0859489440918
+          },
+          {
+            "ms": 47.784292,
+            "peak_active_mib": 663.837963104248,
+            "delta_active_mib": 364.0859489440918
+          }
+        ],
+        "cce": [
+          {
+            "ms": 75.72125,
+            "peak_active_mib": 337.08600997924805,
+            "delta_active_mib": 37.3339958190918
+          },
+          {
+            "ms": 75.657542,
+            "peak_active_mib": 337.08600997924805,
+            "delta_active_mib": 37.3339958190918
+          },
+          {
+            "ms": 75.582541,
+            "peak_active_mib": 337.08600997924805,
+            "delta_active_mib": 37.3339958190918
+          },
+          {
+            "ms": 75.814833,
+            "peak_active_mib": 337.08600997924805,
+            "delta_active_mib": 37.3339958190918
+          },
+          {
+            "ms": 75.725542,
+            "peak_active_mib": 337.08600997924805,
+            "delta_active_mib": 37.3339958190918
+          }
+        ]
+      }
+    },
+    {
+      "mode": "full",
+      "base": "dense",
+      "rows": 512,
+      "supervised_rows": 512,
+      "dim": 1024,
+      "vocab": 151936,
+      "softcap": 0.0,
+      "filter_eps": 0.0,
+      "dtype": "float16",
+      "loss_diff_vs_fp32": 9.5367431640625e-07,
+      "grad_rel_l2_vs_fp32": {
+        "dh": 2.6848581103554928e-05,
+        "dw": 0.0030996939871075066
+      },
+      "median_ms": {
+        "native": 68.322667,
+        "metal": 64.771792,
+        "cce": 123.844541
+      },
+      "median_peak_mib": {
+        "native": 2143.260326385498,
+        "metal": 1552.087963104248,
+        "cce": 1225.337963104248
+      },
+      "median_delta_mib": {
+        "native": 1252.0083122253418,
+        "metal": 660.8359489440918,
+        "cce": 334.0859489440918
+      },
+      "speedup_vs_native": 0.5516808932256448,
+      "delta_memory_ratio_vs_native": 3.747563512271093,
+      "samples": {
+        "native": [
+          {
+            "ms": 68.322667,
+            "peak_active_mib": 2143.260326385498,
+            "delta_active_mib": 1252.0083122253418
+          },
+          {
+            "ms": 68.502708,
+            "peak_active_mib": 2143.260326385498,
+            "delta_active_mib": 1252.0083122253418
+          },
+          {
+            "ms": 68.227875,
+            "peak_active_mib": 2143.260326385498,
+            "delta_active_mib": 1252.0083122253418
+          },
+          {
+            "ms": 68.211,
+            "peak_active_mib": 2143.260326385498,
+            "delta_active_mib": 1252.0083122253418
+          },
+          {
+            "ms": 68.905542,
+            "peak_active_mib": 2143.260326385498,
+            "delta_active_mib": 1252.0083122253418
+          }
+        ],
+        "metal": [
+          {
+            "ms": 65.657667,
+            "peak_active_mib": 1552.087963104248,
+            "delta_active_mib": 660.8359489440918
+          },
+          {
+            "ms": 64.558125,
+            "peak_active_mib": 1552.087963104248,
+            "delta_active_mib": 660.8359489440918
+          },
+          {
+            "ms": 64.829041,
+            "peak_active_mib": 1552.087963104248,
+            "delta_active_mib": 660.8359489440918
+          },
+          {
+            "ms": 60.078083,
+            "peak_active_mib": 1552.087963104248,
+            "delta_active_mib": 660.8359489440918
+          },
+          {
+            "ms": 64.771792,
+            "peak_active_mib": 1552.087963104248,
+            "delta_active_mib": 660.8359489440918
+          }
+        ],
+        "cce": [
+          {
+            "ms": 123.844541,
+            "peak_active_mib": 1225.337963104248,
+            "delta_active_mib": 334.0859489440918
+          },
+          {
+            "ms": 123.853542,
+            "peak_active_mib": 1225.337963104248,
+            "delta_active_mib": 334.0859489440918
+          },
+          {
+            "ms": 123.779709,
+            "peak_active_mib": 1225.337963104248,
+            "delta_active_mib": 334.0859489440918
+          },
+          {
+            "ms": 123.866625,
+            "peak_active_mib": 1225.337963104248,
+            "delta_active_mib": 334.0859489440918
+          },
+          {
+            "ms": 123.749667,
+            "peak_active_mib": 1225.337963104248,
+            "delta_active_mib": 334.0859489440918
+          }
+        ]
+      }
+    }
+  ]
+}
