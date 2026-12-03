@@ -105,6 +105,8 @@ def _schedule_benchmark(args):
     configs = [  # Hq, Hkv, D, bits, L, S
         (32, 8, 128, 4, 2, 16384), (32, 8, 128, 4, 4, 16384),
         (32, 8, 128, 4, 8, 16384), (32, 8, 128, 4, 16, 16384),
+        (32, 8, 128, 4, 32, 16384), (32, 8, 128, 4, 64, 16384),
+        (32, 8, 128, 4, 96, 16384),
         (16, 4, 64, 4, 4, 8192), (16, 4, 64, 4, 2048, 8192),
         (32, 8, 128, 4, 2048, 2048), (32, 8, 128, 4, 512, 16384),
         (32, 8, 128, 8, 2048, 2048),
@@ -112,7 +114,7 @@ def _schedule_benchmark(args):
     rows = []
     for hq, hkv, d, bits, l, s in configs:
         # Rotate through distinct layer caches for bandwidth-sensitive short queries.
-        n_layers = 6 if l <= 16 else 1
+        n_layers = 6 if l <= 16 else (2 if l <= 96 else 1)
         layers = []
         for _ in range(n_layers):
             q = mx.random.normal((1, l, hq, d), dtype=mx.bfloat16).transpose(0, 2, 1, 3)
@@ -174,6 +176,8 @@ def _standard_benchmark(args):
         ("llama3_8b_q8", 32, 8, 128, 8, 64, [4096, 16384, 32768], 6),
         ("llama3_8b_q2", 32, 8, 128, 2, 64, [16384, 32768], 6),
         ("qwen_g8_q4", 32, 4, 128, 4, 64, [4096, 16384, 32768], 6),
+        ("gemma_g2_q4", 16, 8, 128, 4, 64, [16384], 6),
+        ("mha_g1_q4", 16, 16, 128, 4, 64, [16384], 6),
         ("d64_g4_q4", 16, 4, 64, 4, 64, [4096, 16384, 32768], 8),
     ]
     for label, hq, hkv, d, bits, gs, seqs, n_layers in decode_configs:

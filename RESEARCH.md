@@ -169,6 +169,49 @@ The useful unit of parallel work depends on the query length `L`, not just the c
 "$P" -m metallic.bench_lm_kv --include-fused --contexts 16384 --bits 4 --tokens 64 --trials 3
 ```
 
+### Paper-driven v3 schedules: FOSCAR affine folding, token-first GQA Sliced-Q, and FlashAttention-4 conditional rescaling
+
+Profiling the v2 schedules above against M1 Max rooflines exposed three remaining bottlenecks:
+
+1. **Narrow-GQA / MHA decode (`G ≤ 2`, and `D = 256` with `bits ≤ 4, G ≤ 4`):** packing `G = 1` or `2` heads into an 8-row `simdgroup_matrix` tile left 75–87.5% of matrix rows padded with zeros, making fused MHA decode slower than unfused stock Q4 (`0.430` vs `0.217 ms`). Following [FOSCAR](https://arxiv.org/abs/2611.09722) (Zhuang et al., 2026), [`metallic/qsdpa.py`](metallic/qsdpa.py) adds a **zero-threadgroup-memory, zero-barrier wide-load decode kernel** (`_foscar_wide_decode_kernel`): 4/8/16 lanes per token issue 100%-coalesced 64/128-bit loads across 2/4/8 concurrent token streams per SIMD group, fold K scale/bias onto precomputed per-group Q-sums and V scale/bias onto softmax weights + scalar bias accumulators in FP32, and merge token streams purely via `simd_shuffle_xor`.
+2. **Wide-GQA decode (`G ≥ 3`, `D ∈ {64, 128}`):** replacing the 4-SIMD-group, 4-barrier decode tile with a **1-SIMD-group (`32`-thread) register-resident MMA Split-KV kernel** (`_sg1_decode_kernel`, `BN = 16`, `4 KiB` `KVs` buffer, intra-SIMD `simdgroup_barrier`, vectorized `half4` threadgroup stores) removes cross-SIMD-group barriers and threadgroup `Qs`/`Ss`/`Ps` traffic.
+3. **Cached chunks (`G·L > 16`) and long prefill (`D ∈ {64, 128}`):** the prior 8-row chunk kernel re-read KV 4–8× at `L = 8–16`, left `17 ≤ L ≤ 127` on the unsplit 4-barrier cooperative kernel, and tiled `L ≥ 128` per head at `BL = 32`. Combining [FlashInfer’s `(tok, g_head)` GQA tiling](https://arxiv.org/abs/2501.01005), [LeanAttention-style Split-KV](https://arxiv.org/abs/2405.10480), [FlashAttention-2’s sliced-Q layout](https://arxiv.org/abs/2307.08691), Longest-Processing-Time causal block reversal, and [FlashAttention-4’s conditional softmax rescaling](https://arxiv.org/abs/2603.05451) ($\tau = 8.0$, skipping `O` rescaling when tile max stays within $2^8$ of the running reference) into one unified kernel (`_gqa_sliced_q_kernel`, `BL = 32` for `G·L < 64`, `BL = 64` for `G·L ≥ 64`, `BN = 64` at `D = 64`, Split-KV whenever base threadgroups `< 64`, vectorized `half4` TG stores, `D_PAD = D + 8`) eliminates the `17 ≤ L ≤ 127` cliff and halves KV loads/dequantizations during long prefill.
+
+**Negative M1 Max findings (tested and rejected):**
+- Applying FOSCAR affine folding inside the `simdgroup_matrix` tile at `D = 128` (`G ≥ 4`) increased live register pressure past Apple G13's spill cliff (`0.322 → 0.424 ms`).
+- Removing `D_PAD = D + 8` padding in Sliced-Q to fit `Ks + Vs` into `16 KiB` slowed prefill and cached chunks ~5–30% from threadgroup bank conflicts on transposed `simdgroup_load`.
+- Split-D register-Q prefill for `D = 256` was slower than the cooperative 8-accumulator tile (`25.4` vs `15.8 ms`), so `D = 256` prefill keeps the cooperative kernel (upgraded with `half4` TG stores and LPT causal block reversal).
+
+**Direct interleaved A/B vs previous Metallic (`4fcdb6a`) and native BF16 FlashAttention** (M1 Max, MLX 0.32.5, BF16, `group_size = 64`, 5–9 shuffled trials; standalone reports in [v3 schedules](results/m1max-qsdpa-v3-schedules.json) and [v3 full sweep](results/m1max-qsdpa-v3.json)):
+
+| Workload | Prev Metallic (ms) | **New Metallic (ms)** | vs Prev | Native BF16 Flash (ms) | vs BF16 |
+|---|---:|---:|---:|---:|---:|
+| Decode MHA `G=1` (`16/16, D=128, Q4, S=16K`) | 0.430 | **0.217** | **1.98×** | 0.447 | **2.06×** |
+| Decode `G=2` (`16/8, D=128, Q4, S=16K`) | 0.253 | **0.208** | **1.22×** | 0.269 | **1.30×** |
+| Decode Llama-3 `Q4` (`32/8, D=128, S=32K`) | 0.445 | **0.426** | **1.04×** | 0.477 | **1.12×** |
+| Decode Llama-3 `Q2` (`32/8, D=128, S=16K`) | 0.257 | **0.247** | **1.04×** | 0.279 | **1.13×** |
+| Decode Llama-3 `Q8` (`32/8, D=128, S=16K`) | 0.299 | **0.286** | **1.04×** | 0.289 | **1.01×** |
+| Decode Qwen `G=8` (`32/4, D=128, Q4, S=32K`) | 0.293 | **0.275** | **1.07×** | 0.481 | **1.75×** |
+| Decode `D=64, G=4` (`16/4, Q4, S=16K`) | 0.111 | **0.102** | **1.08×** | 0.176 | **1.72×** |
+| Cached chunk `L=8, S=16K` (`32/8, D=128, Q4`) | 0.897 | **0.499** | **1.80×** | 1.814 | **3.63×** |
+| Cached chunk `L=16, S=16K` (`32/8, D=128, Q4`) | 1.682 | **0.771** | **2.18×** | 2.864 | **3.72×** |
+| Cached chunk `L=32, S=16K` (`32/8, D=128, Q4`) | 3.520 | **1.575** | **2.24×** | 2.883 | **1.83×** |
+| Cached chunk `L=64, S=16K` (`32/8, D=128, Q4`) | 4.329 | **2.880** | **1.50×** | 3.198 | **1.11×** |
+| Cached chunk `L=96, S=16K` (`32/8, D=128, Q4`) | 8.296 | **5.461** | **1.52×** | 6.171 | **1.13×** |
+| Prefill `D=64, Q4` (`16/4, L=2048, S=8192`) | 10.676 | **9.580** | **1.11×** | 9.918 | **1.04×** |
+| Prefill `D=128, Q4` (`32/8, L=2048, S=2048`) | 6.650 | **6.192** | **1.07×** | 6.845 | **1.11×** |
+| Prefill `D=128, Q8` (`32/8, L=2048, S=2048`) | 7.398 | **6.130** | **1.21×** | 6.960 | **1.14×** |
+| Prefill `D=128, Q4` (`32/8, L=512, S=16384`) | 23.650 | **20.823** | **1.14×** | 28.490 | **1.37×** |
+| Prefill `D=128, Q4` (`32/8, L=2048, S=16384`) | 87.679 | **75.864** | **1.16×** | 91.201 | **1.20×** |
+
+**Full 16K generation** ([v3 raw samples](results/m1max-lm-kv-v3.json)): on the 16-layer random-weight Llama fixture (`16K` prompt, `64` generated tokens, three interleaved trials), memory-bounded fused Q4 prefill (`--quantized-kv-start 0`) reached first token in **1.943 s** — now **faster than full BF16 (`1.988 s`)** and **2.02× faster than stock Q4 prefill (`3.919 s`)** — while cutting peak MLX memory **3.34×** (`3,653 → 1,095 MiB`, `157 MiB` below BF16's `1,251 MiB`), shrinking KV **3.56×** (`260 → 73.1 MiB`), decoding **1.13× faster than BF16** (`243.9` vs `215.9 tok/s`), and matching the BF16 greedy sequence in 3/3 trials.
+
+```sh
+"$P" -m metallic.bench_qsdpa --schedules --trials 9
+"$P" -m metallic.bench_qsdpa --trials 7 --prefill-trials 5
+"$P" -m metallic.bench_lm_kv --include-fused --contexts 16384 --bits 4 --tokens 64 --trials 3
+```
+
 ## Fused Metal SwiGLU activation
 
 Inspired by [Liger Kernel](https://arxiv.org/abs/2410.10989) (Hsu et al., 2024), [`metallic/swiglu.py`](metallic/swiglu.py) fuses `silu(gate) * up` forward and backward into 4-wide Metal kernels that recompute `sigmoid(gate)` in registers during VJP instead of saving intermediate sigmoid/silu activation tensors across layers.

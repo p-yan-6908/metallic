@@ -42,11 +42,27 @@ class QSDPATests(unittest.TestCase):
             # Wide heads stay on cooperative prefill at both dispatch boundaries.
             (1, 4, 2, 8, 1024, 1280, 256, 4, 128, mx.float16, "causal", True),
             (1, 4, 2, 128, 131, 256, 256, 8, 64, mx.bfloat16, "causal", True),
-            # Sliced-Q: odd query and KV tail tiles, right-aligned and no mask.
+            # FOSCAR wide-load decode (L=1, G<=2 and D=256 Q2/Q4 G<=4): all D, bits, gs, S=1.
+            (1, 8, 8, 1, 1, 64, 64, 4, 32, mx.bfloat16, None, False),
+            (1, 8, 8, 1, 3, 64, 64, 2, 64, mx.float16, None, False),
+            (2, 6, 3, 1, 333, 512, 128, 4, 32, mx.bfloat16, None, False),
+            (1, 8, 4, 1, 513, 640, 128, 2, 64, mx.bfloat16, "causal", False),
+            (1, 8, 4, 1, 513, 640, 128, 8, 128, mx.float16, None, False),
+            (1, 8, 2, 1, 513, 640, 256, 2, 64, mx.bfloat16, None, False),
+            (1, 8, 4, 1, 513, 640, 256, 8, 64, mx.float16, None, False),
+            # 1-SG register-resident decode (L=1, G>=3, D<=128): tiny S=1, G=3, G=8, G=12.
+            (1, 12, 4, 1, 1, 64, 128, 4, 64, mx.bfloat16, None, False),
+            (1, 16, 2, 1, 513, 640, 64, 2, 32, mx.bfloat16, None, False),
+            (1, 16, 2, 1, 513, 640, 128, 8, 64, mx.float16, None, False),
+            # Unified (tok, g_head) Sliced-Q: BL=32, BL=64, D=64 BN=64, Split-KV & non-causal S<L.
             (2, 6, 2, 129, 133, 256, 64, 8, 32, mx.float16, "causal", True),
             (1, 8, 2, 129, 129, 256, 128, 4, 128, mx.bfloat16, "causal", True),
             (1, 8, 2, 135, 291, 512, 128, 2, 64, mx.float16, None, True),
             (1, 8, 2, 128, 33, 256, 64, 4, 64, mx.bfloat16, None, True),
+            (1, 16, 4, 8, 1025, 1280, 128, 4, 64, mx.bfloat16, "causal", True),
+            (1, 16, 4, 16, 1025, 1280, 128, 4, 64, mx.float16, "causal", True),
+            (1, 16, 4, 64, 1025, 1280, 64, 4, 64, mx.bfloat16, "causal", True),
+            (1, 16, 4, 96, 1025, 1280, 128, 8, 64, mx.bfloat16, "causal", True),
         ]
         for cfg in cases:
             b, hq, hkv, l, s, cap_s, d, bits, gs, dtype, mask, tr_q = cfg
@@ -92,6 +108,54 @@ class QSDPATests(unittest.TestCase):
                     self.assertTrue(mx.allclose(out, ref, atol=0.006, rtol=0.002).item())
             expected_first = 1.0 if mask else 11.0 / 3.0
             self.assertAlmostEqual(ref[0, 0, 0, 0].item(), expected_first, delta=0.01)
+
+    @unittest.skipUnless(mx.metal.is_available(), "Metal GPU required")
+    def test_gqa_sliced_q_causal_and_conditional_rescaling_stress(self):
+        # 1. Verify (tok, g_head) BL=32 and BL=64 chunks never attend to future suffix keys,
+        #    including direct (ns=1), auto, and over-partitioned (empty splits, ns=35) launches.
+        dtype = mx.float16
+        for l, d in ((8, 128), (24, 64), (24, 128)):
+            q = mx.tile(mx.array([1, -1], dtype), (1, l, 6, d))[..., ::2].transpose(0, 2, 1, 3)
+            prefix = mx.zeros((1, 2, 1025 - l, d), dtype)
+            tail = mx.ones((1, 2, l, d), dtype)
+            k = mx.quantize(mx.concatenate([prefix, tail], axis=2), bits=4)
+            vals = mx.arange(1, l + 1, dtype=dtype)[None, None, :, None]
+            v = mx.quantize(mx.concatenate([prefix, tail * vals], axis=2), bits=4)
+            for mask in (None, "causal"):
+                opts = dict(scale=0.25, mask=mask, group_size=64, bits=4)
+                ref = _reference_qsdpa(q, k, v, **opts)
+                for splits in (1, None, 35):
+                    with self.subTest(l=l, d=d, mask=mask, splits=splits):
+                        out = quantized_scaled_dot_product_attention(q, k, v, **opts, num_splits=splits)
+                        self.assertTrue(mx.allclose(out, ref, atol=0.02, rtol=0.005).item())
+
+        # 2. Conditional softmax rescaling (tau = 8.0) under drifting ramp + sudden late spike
+        #    across FOSCAR wide decode (G=1), 1-SG decode (G=4), and Sliced-Q prefill (L=24).
+        mx.random.seed(77)
+        s = 1024
+        ramp = (mx.arange(s, dtype=mx.float32) * (10.0 / s) - 2.0)
+        spike = mx.where(mx.arange(s) == s - 3, 24.0, 0.0)
+        k_vec = ((ramp + spike)[None, None, :, None]).astype(mx.bfloat16)
+        for hq, hkv, l, d in ((4, 4, 1, 128), (8, 2, 1, 128), (8, 2, 24, 128), (8, 2, 64, 64)):
+            q = mx.ones((1, hq, l, d), dtype=mx.bfloat16)
+            k_full = mx.broadcast_to(k_vec, (1, hkv, s, d))
+            v_full = mx.random.normal((1, hkv, s, d), dtype=mx.bfloat16)
+            kq = mx.quantize(k_full, bits=4, group_size=64)
+            vq = mx.quantize(v_full, bits=4, group_size=64)
+            opts = dict(scale=d ** -0.5, mask="causal" if l > 1 else None, group_size=64, bits=4)
+            # Compare against exact FP32 attention over the dequantized KV tensors
+            # (unfused BF16 _reference_qsdpa rounds high-magnitude scores to BF16 before softmax).
+            kd = mx.dequantize(*kq, bits=4, group_size=64).astype(mx.float32)
+            vd = mx.dequantize(*vq, bits=4, group_size=64).astype(mx.float32)
+            ref = mx.fast.scaled_dot_product_attention(
+                q.astype(mx.float32), kd, vd, scale=opts["scale"], mask=opts["mask"],
+            )
+            for splits in (1, None, 35):
+                with self.subTest(stress=(hq, hkv, l, d, splits)):
+                    out = quantized_scaled_dot_product_attention(q, kq, vq, **opts, num_splits=splits)
+                    mx.eval(out, ref)
+                    err = mx.max(mx.abs(out.astype(mx.float32) - ref)).item()
+                    self.assertLessEqual(err, 0.015)
 
     def test_unsupported_shapes_and_masks_fall_back_cleanly(self):
         mx.random.seed(9)
