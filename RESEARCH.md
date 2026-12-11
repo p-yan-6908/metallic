@@ -267,8 +267,220 @@ Measured on M1 Max / MLX 0.32.5 ([raw samples](results/m1max-swiglu.json)):
 "$P" -m metallic.bench_swiglu
 ```
 
+## Majorana-1 v2 inference and Talc / HyperLoRA
+
+Work on `SyzygyResearch/Majorana-1` (`inkling_packed_v1`, rev `286650951c520d657809d1893a1bcf5b47047413`, 24 layers with core `L06..L17` looped 3× = 48 visits, 128 experts top-8, hidden `2304`, inter `1152`, vocab `200,058` / `201,024` padded) on Apple M1 Max (64 GiB, MLX 0.32.5, `mlx-vlm` 0.8.1, `mlx-dspark` 0.21.4). All measurements exclude checkpoint edits and installed-package patches.
+
+### Phase 1 codebook audit, antipodal symmetry, and rejected representations
+
+Static inspection of all eight V4 trellis lookup tables (`v4_050`..`v4_250`, each `[65536, 4]` FP16 = `512 KiB`, `4 MiB` total; [raw audit](results/majorana1-phase1-profile.json)):
+
+- **No exact deduplication or algebraic factorization (negative result):** every table contains `65,536 / 65,536` unique rows and zero exact cross-table row overlaps. A 16-bit linear fit gives `rel_L2 = 0.9996–1.0000`, an 8+8 additive decomposition gives `0.9981–0.9989`, and rank-32 SVD over reshaped `256×256` slices still leaves `0.641–0.702` error. Factorized or QTIP-style arithmetic decoding cannot represent the published V4 tables without requantizing from full-precision weights.
+- **Strong bit-0 antipodal symmetry (adopted in `slim` / `adaptive`):** across all eight tables, `lut[s ^ 1] ≈ -lut[s]` with `rel_L2 = 0.00869–0.00952` (`sum_std ≈ 0.0087–0.0095`). Folding pairs via midpoint `(lut[2i] - lut[2i+1]) / 2` halves table rows (`32,768 × 4`): FP16 midpoint (`2 MiB` total) has `rel_L2 = 0.00436–0.00477`, and **E2M5 midpoint (`1 MiB` total, 128 KiB/table)** has `rel_L2 = 0.00820–0.00854` (vs INT8 midpoint `0.00864–0.00972`). On an 8-table 67.1M-lookup random gather microbenchmark, 1 MiB antipodal E2M5 ran in **`3.512 ms` vs `4.629 ms` FP16 (`1.318×` faster)**; full 2 MiB E2M5 ran in `3.953 ms` (`1.172×`).
+- **E2M5 beats INT8 for full V4 expansion (adopted in `core`, `fast-v4`, `fast`):** per-table `rel_L2` across `v4_050..v4_250` is **`0.00696–0.00712`** for optimal-scale rotated E2M5, vs `0.00789–0.00912` for max-scaled INT8 (`0.00747–0.00851` clipped INT8) and `0.02649–0.02660` for FP8 E4M3. Replacing INT8 with E2M5 lowered `fast` end-to-end probe logit `rel_L2` vs exact pre-MXFP8 trellis from `0.00755` (v1) to **`0.00374`** (v2, less than half of `reference` MXFP8's `0.00868`).
+- **6-bit Lloyd-Max rejected:** shared 6-bit Lloyd-Max gave `rel_L2 = 0.0326–0.0379` (per-table `0.0302–0.0352`), both worse than `decode.py`'s MXFP8 (`0.0266`).
+
+### Pipelined `T=1` profile, kernel changes, and `expert_run_len` prefill fix
+
+Per-op synchronous timing overestimated small ops; pipelined `T=1` isolation ([`results/majorana1-phase1-profile.json`](results/majorana1-phase1-profile.json)):
+
+| Mode | Active GiB | Full step | `qkvgr` | `o_proj` | `moe_gu` core / outer | `moe_down` core / outer | `head` | `route + fwht + mid + comb` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `compact` | 5.74 | 54.9 ms | 6.9 ms | 3.6 ms | 19.4 / 7.8 ms | 7.1 / 3.5 ms | 2.1 ms | 4.6 ms |
+| `core` | 11.99 | 41.2 ms | 4.2 ms | 2.2 ms | 7.0 / 7.6 ms | 4.2 / 3.4 ms | 1.4 ms | 3.2 ms |
+| `fast` | 24.50 | 29.9 ms | 4.0 ms | 2.0 ms | 5.1 / 1.9 ms | 3.0 / 1.1 ms | 1.4 ms | 2.9 ms |
+
+Expanding only attention + output head to bit-exact E2M5 (`+0.60 GiB`, combined with the 1 MiB antipodal V4 LUT in `slim`) saves `~5.4 ms/tok` at `T=1`. Additional kernel findings:
+
+- **Adopted:** single-launch mixed gate+up kernel (`routed_expert_mixed_gate_up`); templated `USE_AP_LUT` / `USE_FAST_POOL` / `SMALL_T` flags in `_EXPERT_MIXED_SRC`; dummy pool pointers bound to real device buffers (`arena`, `wave_gamma`) to prevent Metal `constant` address-space mismatches; per-slot `pool[i] = row` fill loop (`1.4 ms`) replacing slow MLX scatter `pool[idx] = patch` (`130 ms`).
+- **Prefill regression caught and fixed (`expert_run_len`):** adding boundary-crossing run deduplication initially scanned backwards (`while (p > 0 && ids[p-1] == e_i) --p`) for `SMALL_T == false`, turning 871-token prefill (`R = 6,968` routes, avg run `54`, hot runs `100–300`) into an `O(run_len)` scan across every threadgroup and dropping `fast` prefill `281.7 → 175.4 tok/s` (`core` `200.1 → 121.1`, `compact` `130.7 → 99.9`). Switching `SMALL_T == false` to an exact `O(1)` 8-aligned partition while preserving boundary-crossing deduplication for `SMALL_T == true` (`n_tokens <= 8`) lifted 871-token prefill across all native modes: **`fast` `175.4 → 333.1 tok/s`** (`340.2` isolated, beating `reference` `318.9`), `fast-v4` `134.9 → 232.2`, `core` `121.1 → 180.7` (`193.4` cool), `compact` `99.9 → 133.2` (`135.8` isolated).
+- **Rejected:** splitting mixed vs fast-pool rows into two dispatches (mixed megakernel was only `1.08–1.09×` slower on E2M5 rows); changing `o_proj` from `LANES=16` to `LANES=8` (`2.12 ms` vs `1.44 ms`).
+
+### Routing locality, `AdaptiveExpertCache`, and speculative `PrefixCap`
+
+Across 384 decode tokens (`147,456` routes): same-token cross-pass expert overlap in core `L06..L17` is **`64.6%`** (`p0/p1`), **`57.3%`** (`p1/p2`), **`48.2%`** (`p0/p2`), and **`42.4%`** (all 3 passes); previous-token same-visit overlap is `41.8%`. Simulated online global LRU warm hit rates reach `54.6%` (`+2 GiB`), `74.2%` (`+4 GiB`), `82.1%` (`+6 GiB`), `87.3%` (`+8 GiB`), and `93.7%` (`+12 GiB`).
+
+`AdaptiveExpertCache` in [`metallic/majorana.py`](metallic/majorana.py) manages a preallocated per-layer E2M5 fast pool atop `slim` using decaying LFU counts, `3×` core-layer weight, `2.5×` V4 priority, prefill-exit batch fills (`max_evict_prefill=48`), and low-churn decode refreshes (`refresh_every=64`, `hysteresis=2.0`, `max_fills_decode=8`). MoE layers hold a `weakref` (`_adaptive_cache_ref`) so reloading models releases arenas immediately without cyclic retention.
+
+- **Head-to-head `core` vs `adaptive` (cool dedicated run, [`results/majorana1-adaptive-vs-core-m1max.json`](results/majorana1-adaptive-vs-core-m1max.json)):** at identical `11.99 GiB` active RAM (`14.70 GiB` peak), `adaptive@12` (`64.1%` hit, 2,285 slots) beat static `core` on prefill (`194.7` vs `193.4 tok/s`), greedy (`26.0` vs `25.6 tok/s`), and DSpark `cap=4` (`33.1` vs `32.3 tok/s`). `adaptive@14` (`13.99 GiB`, `72.4%` hit, 3,094 slots) reached `209.6 tok/s` prefill and `27.0 / 35.1 tok/s` greedy/DSpark. In the unthrottled 3-arm pre-fix run, `adaptive@12` reached `26.1 / 34.0` (`66.7%` hit) and `adaptive@14` reached `28.0 / 36.6` (`75.1%` hit). Caveat: because promoted experts decode with full E2M5 while evicted experts decode through the antipodal E2M5 LUT, `adaptive` outputs can differ across repeated runs while the cache is mutating (use `cache.freeze()` or static modes for exact repeat determinism).
+- **Dynamic draft width (`PrefixCap`, `--adaptive-cap`, mixed/negative mean result):** calibrated M1 Max verify cost curves (`_M1MAX_VERIFY_COSTS_MS`) gave wins on `compact` (`24.3` vs `23.5 tok/s`, all-match vs greedy) and `core` (`30.8` vs `30.0`), and pushed `9x7` (`mean_accept = 4.89`) to `70.3 tok/s` on `fast` (vs `66.6`). On 4-prompt means it trailed fixed `cap=4` on `slim` (`24.0` vs `25.6`), `adaptive@8` (`25.9` vs `28.7`), `adaptive@12` (`28.3` vs `29.3`), `adaptive@14` (`28.8` vs `31.7`), `fast-v4` (`38.9` vs `40.3`), and `fast` (`48.0` vs `49.0`) due to wider speculative probes on lower-acceptance prompts (`2.2–3.1` accept). Kept opt-in.
+
+### Differentiable packed backward engine (`majorana_train.py`)
+
+[`metallic/majorana_train.py`](metallic/majorana_train.py) propagates exact activation gradients through frozen Majorana-1 weights via `@mx.custom_function` VJPs without dequantizing the backbone:
+
+- Self-adjoint `fwht_block_diff` (verified `H_12` symmetric orthogonal: `max|H - H^T| = 0.0`), `rot_dense_e2m5_diff`, `rot_dense_v1_4_diff`, transposed Metal `routed_expert_dx` (all rates `0..13`, antipodal LUT, and `fast_pool`), `fused_moe_mid_diff`, `fused_moe_combine_diff` (gradients to both `y_rot` and router weights), and chunked streaming `majorana_head_loss` (`chunk_size=8192`, CE + sparse top-`K` KL, avoiding full `[B, T, 201024]` FP32 logit buffers).
+- `module_checkpoint` explicitly threads trainable parameters through `mx.checkpoint` (closure-captured MLX module parameters otherwise receive zero gradients, and `nn.checkpoint` is absent in MLX 0.32.5).
+- `majorana_diff_mode` temporarily routes `mlx-vlm`'s three non-differentiable Inkling 2 `CustomKernel`s (`short_convolution`, `prepare_attention_heads`, and `banded_additive_mask`) to exact pure-MLX fallbacks and restores everything on exit.
+- **Real 26B `vjp-bench` (2.25M-param `hyper_coeff` + dynamic router + recurrent memory, 48 visits, gradient-checkpointed):** `compact` (`seq=63`) runs in **`5.30 GiB` active / `6.44 GiB` peak** at **`3.70 s/step`** (`loss 1.168 → 1.068`); `fast` (`seq=63`) runs in `24.06 / 25.21 GiB` at `2.93 s/step` (`loss 1.167 → 1.054`); `fast` (`seq=87`, [`results/majorana1-talc-ablations-m1max.json`](results/majorana1-talc-ablations-m1max.json)) runs in `24.07 / 25.28 GiB` at `3.84 s/step` (`loss 0.852 → 0.777`). `step0_max_abs_diff = 0.0` in all runs.
+
+### Talc and HyperLoRA ablations on frozen Majorana 1
+
+All arms use strict identity initialization (`step0_max_abs_diff = 0.0`) on `fast` mode (`max_len=88`, disjoint 24-seq / `1,956`-tok train across math/code/science/logic, 12-seq / `932`-tok val, and 6-seq / `298`-tok unseen OOD prose across astronomy, culinary, economics, history, linguistics, music; [raw JSON](results/majorana1-talc-ablations-m1max.json)). *(Method note: an initial run evaluated val outside `majorana_diff_mode`, silently dropping attention/MoE hooks on non-memory arms; `_eval_split` was fixed and all arms below were re-run cleanly.)*
+
+**Zero-shot loop scaling (val, `932` tokens, frozen base):**
+
+| Core passes `k` | Visits | Val CE | Val PPL | KL vs `k=3` | Top-1 agree vs `k=3` | Unfused loop tok/s | Math probe behavior |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| `k=1` | 24 | 1.8747 | 6.519 | 0.7951 | 67.6% | 41.5 | Repeats `"harmonic mean of"` |
+| `k=2` | 36 | 1.5464 | 4.695 | 0.4623 | 79.8% | 25.9 | Repeats `"60 km/h 60 km/h"` |
+| `k=3` (default) | 48 | 1.1439 | 3.139 | 0.0277\* | 100.0% | 19.0 | Coherent step-by-step setup |
+| `k=4` | 60 | 1.4267 | 4.165 | 0.3329 | 84.9% | 14.9 | Over-loops (`180+180 = 180 km`) |
+
+*\*Non-zero self-KL is the tail truncation residual of top-`64` sparse teacher KL.*
+
+**Parameter-matched pure-KL compute-aware distillation (`k=3 → k=2`, `ce_weight=0.0, kl_weight=1.0`, 22 steps, `grad_accum=2`, `lr=1.2e-3`):**
+
+| Arm | Params | Val CE | Val PPL | Val KL | Val Top-1 | OOD CE | OOD PPL | OOD KL | OOD Top-1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `base_k3` (teacher) | 0 | 1.1439 | 3.139 | 0.0277 | 100.0% | 1.9961 | 7.361 | 0.0355 | 100.0% |
+| `base_k2` (zero-shot) | 0 | 1.5464 | 4.695 | 0.4623 | 79.8% | 2.7559 | 15.735 | 0.6493 | 73.2% |
+| `static_lora_r12` | 2,027,520 | 1.2288 | 3.417 | 0.1230 | 90.8% | **2.0906** | **8.090** | 0.1410 | 84.2% |
+| `loop_lora_r6x2` | 2,027,520 | 1.2294 | 3.419 | 0.1145 | 90.8% | 2.1033 | 8.193 | 0.1429 | 86.6% |
+| **`hyper_coeff_r11`** | 2,012,833 | **1.2261** | **3.408** | **0.1143** | 90.6% | 2.1310 | 8.424 | **0.1408** | **88.9%** |
+| `hyper_shared_r64` | **1,147,680** | 1.2487 | 3.486 | 0.1278 | **91.1%** | 2.1487 | 8.573 | 0.1625 | 84.6% |
+| `hyper_expert` | 2,025,653 | 1.2407 | 3.458 | 0.1197 | **91.1%** | 2.1624 | 8.692 | 0.1665 | 85.6% |
+| `hyper_talc_full` | 1,962,805 | 1.2600 | 3.526 | 0.1302 | 90.7% | 2.1410 | 8.508 | 0.1724 | 86.2% |
+
+Using pure KL (zero reference-token CE supervision) eliminated `75–78%` of `k=2` KL divergence on both in-domain val (`0.462 → 0.114`) and completely unseen OOD prose (`0.649 → 0.141`, PPL `15.73 → 8.09–8.42` vs teacher `7.36`). `hyper_coeff_r11` edged out parameter-matched `static_lora_r12` on val PPL, val KL, OOD KL, and OOD top-1 agreement (`+4.7 pp`), while `hyper_shared_r64` stayed competitive with **43% fewer parameters**. More complex arms (`hyper_expert`, `hyper_talc_full`) lagged slightly at 22 steps because splitting the same 2M budget across more modules reduced attention rank (`r=7` vs `r=11`).
+
+**Parameter-matched `k=3` CE adaptation control (`16` steps, `grad_accum=2`, `lr=8.4e-4`):**
+
+| Arm | Params | Val CE / PPL | OOD CE / PPL |
+|---|---:|---:|---:|
+| `base_k3` | 0 | 1.1439 / 3.139 | 1.9961 / 7.361 |
+| `static_lora_r12` | 2,027,520 | **0.9643 / 2.623** | **1.7855 / 5.962** |
+| `loop_lora_r4x3` | 2,027,520 | 1.0348 / 2.814 | 1.8712 / 6.496 |
+| `hyper_coeff_r11` | 2,012,865 | 1.0244 / 2.785 | 1.8423 / 6.311 |
+| `hyper_moe_shared` | 2,003,649 | 1.0049 / 2.732 | 1.9202 / 6.822 |
+
+At native `k=3` over only 16 CE steps, plain `static_lora_r12` adapted fastest (no pass-reallocation problem to solve, unlike `k=3 → k=2`, where `hyper_coeff_r11` and `loop_lora_r6x2` beat `static_lora_r12` on KL and OOD top-1).
+
+**Token-level `ExitController` cascade (`147,586` params, trained on frozen `k=1,2` hidden states vs `k=3` top-1):**
+
+| Threshold `τ` | Frac `k=1 / k=2 / k=3` | Mean passes | Mean visits | Est. visit speedup | Val top-1 agree vs `k=3` |
+|---:|---|---:|---:|---:|---:|
+| 0.60 | 0.814 / 0.109 / 0.076 | 1.262 | 27.1 | 1.769× | 77.5% |
+| 0.80 | 0.738 / 0.145 / 0.117 | 1.379 | 28.5 | 1.682× | 81.0% |
+| 0.90 | 0.689 / 0.174 / 0.137 | 1.448 | 29.4 | 1.634× | 82.6% |
+| 0.95 | 0.653 / 0.186 / 0.161 | 1.508 | 30.1 | 1.595× | 84.4% |
+
+*(Unadapted base agreement is `67.6%` at `k=1` and `79.8%` at `k=2`; token-level cascade is evaluated offline on teacher-forced states, not live KV-cache skipping.)*
+
+**Zero-extra-FWHT spatial basis folding in `talc_inference_context` (real KV-cached `decode_session`, `fast` mode, 3 prompts `math / code / salt`, 96 tokens):**
+
+The initial inference wrapper ran FP32 adapters, 4 extra `fwht_block` launches per adapted visit, unbatched cross-loop messages, and omitted `SCHEDULE_EVERY` `mx.async_eval` for `cap=0` — adding `+9.4 ms/tok` at `k=2` (`31.70 tok/s`, slower than `base_k3`!). Pre-rotating attention bases once on context entry (`25–36 ms`: `U_sp = (U^T H_768 * s_in)^T`, `V_sp = (V H_m * s_out) * scale`), pre-folding constant `(layer_emb, pass_emb)` hypernetwork biases, compiling FP16 adapter ops, batching base messages, and restoring `SCHEDULE_EVERY = 4` pipelining cut adapter overhead by **~6×**:
+
+| Configuration | Before fold (tok/s) | After fold (tok/s) | Overhead vs unadapted same `k` | Notes |
+|---|---:|---:|---:|---|
+| `base_k3` (`cap=0` / `cap=4`) | 33.64 / 40.47 | 33.82 / 41.02 | — | Reference (`2.40–2.60` accept at `cap=4`) |
+| `base_k2` (`cap=0`, unadapted) | 45.26 | 45.50 | — | Degenerate repetition loops on all 3 prompts |
+| `talc_static_id_k2` (`cap=0`) | — | 43.28 | `+1.13 ms/tok` | Static LoRA `r=12` overhead control |
+| **`talc_kl_k2` (`hyper_coeff_r11`, `cap=0`)** | 31.70 | **42.42** (`+33.8%`) | **`+1.60 ms/tok`** | Coherent `<|content_thinking|>`; `+25.4%` vs `base_k3` |
+| `talc_full_k2` (`hyper_talc_full`, `cap=0`) | 30.65 | **40.15** (`+31.0%`) | `+2.93 ms/tok` | Includes router + memory + dynamic messages |
+| `talc_id_k3` (`hyper_coeff_r11`, `cap=0`) | 22.23 | **31.27** (`+40.7%`) | `+2.41 ms/tok` | Exact identity outputs |
+| `talc_id_k3` (`hyper_coeff_r11`, `cap=4`) | 32.54 | **37.30** (`+14.6%`) | `+2.43 ms/tok` | Identical DSpark acceptance (`2.40–2.60`) |
+
+Logit parity between `talc_inference_context` and `majorana_diff_mode` on `best_talc_k2_kl` is `rel_L2 = 0.00388` (prefill) and **`0.00268`** (`T=1` fused-QKVGR decode), with exact `top-1` agreement. End-to-end CLI verification on `--mode adaptive --budget-gib 12 --talc-adapter ... --passes 2` used `11.51 GiB` active (`12.60 GiB` peak), decoded at `31.99 tok/s` plain greedy (`108` tokens), and returned the exact answer `72 km/h`.
+
+**Caveats:** the ablation corpus is tiny (`1,956` train tokens, `932` val, `298` OOD) and trained for only `16–22` optimizer steps; these results validate end-to-end differentiable training, identity initialization, pure-KL loop recovery, and low-overhead inference on a 26B 1.7-bit model, **not** benchmark-scale reasoning quality (GSM8K, HumanEval, MMLU, long-context). Because `dspark-Inkling-2-Mini-Q8_0.gguf` targets 48-visit layers `[5, 23, 41, 48]`, combining `k=2` Talc with speculation would require training or adapting a 36-visit drafter.
+
+```sh
+P="$HOME/.venvs/dspark/bin/python"
+"$P" -m metallic.bench_majorana --tokens 96 --cap 4 --warmup 1 --repeats 3 --include-adaptive-cap --json results/majorana1-m1max-v2.json
+"$P" -m metallic.bench_majorana --modes core adaptive@12 adaptive@14 --tokens 96 --cap 4 --warmup 1 --repeats 3 --json results/majorana1-adaptive-vs-core-m1max.json
+"$P" -m metallic.bench_talc --mode fast --max-len 88 --steps-k2 22 --steps-k3 16 --grad-accum 2 --lr 1.2e-3 --k-top 64 --json results/majorana1-talc-ablations-m1max.json
+```
+
+### SB-HyperLoRA scaling, fused Metal engine, and variable-pass DSpark
+
+To move beyond the 22-step / 1,956-token proof of concept above, we accelerated differentiable packed training, diagnosed three failure modes in coefficient-based `hyper_coeff` HyperLoRA at scale, evaluated 34 controlled 60-step ablations and 10 scaled adapters across standard held-out benchmarks (Apple M1 Max, 64 GiB unified memory, zero-leakage splits), fused `talc_inference_context` decode kernels, and unlocked variable-pass DSpark speculative decoding for `k=2` (36 visits) and `k=1` (24 visits). Raw reports: [34-arm ablations](results/majorana1-sb-hyperlora-ablations-m1max.json) · [10-model scale & extended GSM8K/HumanEval](results/majorana1-sb-hyperlora-scale-m1max.json) · [inference fusion & variable-pass DSpark](results/majorana1-k2-dspark-m1max.json).
+
+**1. 4.8–5.0× faster packed training & exact 2-pass 200K-vocab distillation (`metallic/majorana_train.py`):**
+- **`routed_expert_dx_e2m5`:** profiling showed 93% of layer backward (`156.5 ms` of `168.7 ms` at `T=256`) sat in scalar `routed_expert_dx`. Replacing it on fast E2M5 (rate 13) banks with a coalesced `16×128` `uint4`-load `simdgroup_half8x8` MMA kernel (explicit scalar accumulators `acc00..acc13` to prevent Metal register spill, FP32 accumulation, and per-route `amax > 1e-30` scaling before FP16 cast to preserve subnormals and avoid zero-row NaNs) sped layer-6 gate `dx` up **6.7×** at `T=88` (`19.24 → 2.89 ms`), **14.2×** at `T=256` (`52.00 → 3.65 ms`), and **17.2×** at `T=512` (`102.01 → 5.93 ms`, faster than forward `6.01 ms`) at `rel_L2 = 2.91e-4` (zero-row max `0.0`).
+- **2-pass exact full-200,058-vocab `majorana_distill_loss`:** replaced the 3-pass sparse top-64 KL (which carried a `0.0277` truncation self-KL residual) with 2-pass streaming online exact forward `KL(p_T || p_S)` (stacking student and cached FP16 `k=3` teacher hidden states against each dequantized vocab chunk), optional exact JSD, CE, and final-hidden cosine/MSE terms, plus reusing LSE outputs in `majorana_head_loss` (`3 → 2` scans). Verified against dense 200K FP32 autodiff: `self_kl = 2.38e-7`, `self_jsd = 2.85e-7`, `rel_loss = 1.1–5.2e-6`, gradient cosine `0.999996–1.000000`.
+- Combined with automatic `mx.stop_gradient` through the frozen prelude (`L00..L05`) when `min(adapted_layers) >= 6`, end-to-end 26B `k=2` training throughput rose from `30 tok/s` (`2.97 s`, `B=1, T=88`) to **`110.6 tok/s`** checkpointed (`4.63 s`, `26.43 GiB`) and **`139–150 tok/s`** uncheckpointed (`3.43–3.68 s`, `33.52 GiB`, `B=2, T=256`; `k=1` trains at `~234 tok/s`).
+
+**2. Stabilized SB-HyperLoRA diagnoses & 34-arm controlled ablations (`metallic/talc.py`):**
+- **Root cause #1 — `_SharedBasis` `V`-scale imbalance:** v1 initialized `std(V_0) = 1/sqrt(r) = 0.3016` (6.1× larger than trained `loop_lora` `std(B) = 0.0492`), creating a **13.2×** relative update gap (`||dU||/||U_0|| = 2.121` vs `||dV||/||V_0|| = 0.161`). Balanced `v_init_mode="fan_out"` (`std(V_0) = 1/sqrt(out_dim) ≈ 0.020`) restored **1.02×** symmetry (`2.283` vs `2.336`) across a smooth optimum `σ_v ∈ [0.02, 0.05]`; thin-QR `ortho_init=True` lowered KL further.
+- **Root cause #2 — bilinear `tanh` dead-saturation:** without normalizing `silu(pre)`, hypernet pre-activations saturated to `±tanh_cap` (`mean_dyn_rms = 2.0000`, `mean_dyn_tok_std = 0.0000`), collapsing `hyper_v2_nonorm_r11` to static LoRA (`WT2 KL 0.0968`). Adding `hyper_norm=True` (`RMSNorm(silu(pre))` + `1/sqrt(H)` output scaling, omitting redundant global `b_out` when `per_lp_bias=True`) eliminated saturation cleanly (per-layer stats show pass-1 exit layers `L14–L17` develop ~2× larger `c_bias_rms` than pass 0).
+- **Root cause #3 — pass-collapse saddle point:** zero-`V` with uniform `c_bias = 1.0` (`hyper_z1_norm_r11`) collapsed to static LoRA (`VAL KL 0.1284`). Pass-partitioned `zero_pass_gate` escaped to `0.0870`, and `fan_out` (`c=0`) escaped without hard-splitting rank to `0.0791`.
+- All **top 18 of 34** controlled 60-step arms (`30,720` train tok, `bs=2×256`, `lr=1.5e-3`, seed 7, evaluated on `15,360` mixed VAL + `32,768` unseen WikiText-2 test + `4,352` on-policy `<|content_thinking|>` val tokens) were stabilized `SB-HyperLoRA` / `hyper_norm` variants (selected rows; full 34-arm ranking in [JSON](results/majorana1-sb-hyperlora-ablations-m1max.json)):
+
+| Arm (60 steps, `30.7K` tok, `k=2`) | Params | VAL KL (top-1) | WT2 test PPL / KL (top-1) | On-policy KL (top-1) | Takeaway |
+|---|---:|---:|---:|---:|---|
+| `base_k2` (unadapted) | 0 | 0.5923 (70.10%) | 23.886 / 0.6266 (63.71%) | 0.7463 (66.04%) | Reference floor |
+| **`sb_qkvgo_ortho_r6`** | **1.76M** | **0.0771 (89.82%)** | **13.755 / 0.0732 (86.98%)** | 0.1280 (86.40%) | #1 overall; adding `k` & attn `gate` gave largest gain |
+| `loss_exact_kl_hcos` (`coda + h_cos=2.0`) | 1.93M | 0.0791 (89.46%) | 13.844 / 0.0750 (86.72%) | 0.1346 (86.21%) | #2; beats KL-only (`0.0792`), tap (`0.0773`), T=1.5 (`0.0786`) |
+| `sb_coda_r7` (`L06..L23`) | 1.90M | 0.0800 (89.57%) | 13.822 / 0.0766 (86.63%) | **0.1271** (85.80%) | Extending to coda improves WT2 & on-policy |
+| `sb_fanout_ortho` (`L06..L17`) | 2.01M | 0.0791 (89.65%) | 13.851 / 0.0771 (86.68%) | 0.1316 (86.14%) | `fan_out` + thin-QR ortho baseline |
+| `sb_coda_moe_s005` (`moe_scale=0.05`) | 1.89M | 0.0809 (89.35%) | 13.806 / 0.0765 (86.68%) | 0.1279 (86.63%) | Rescues MoE adapter (unscaled had 168× grad mismatch) |
+| `loop_lora_r6x2` | 2.03M | 0.0885 (88.70%) | 13.879 / 0.0829 (86.03%) | 0.1396 (85.39%) | Best non-hyper arm (#19/34) |
+| `loop_coda_r5` | 2.11M | 0.0990 (88.55%) | 13.868 / 0.0837 (85.86%) | 0.1543 (85.39%) | Rank-starved when spread across `core_coda` |
+| `sb_shared_ortho_r64` (1 shared basis) | **1.16M** | 0.0927 (88.97%) | 13.956 / 0.0879 (85.83%) | 0.1429 (85.41%) | 43% fewer params, still beats `static_lora_r12` |
+| `static_lora_r12` | 2.03M | 0.1222 (87.59%) | 14.124 / 0.0968 (84.95%) | 0.1894 (83.87%) | +32.2% higher WT2 KL than `sb_qkvgo_ortho_r6` |
+| `loss_sparse_topk64` (old v1 loss) | 1.93M | 0.0987 (88.97%) | 14.532 / 0.1036 (86.01%) | 0.1454 (85.85%) | Exact 200K KL cuts WT2 KL by **-23.6%** (`0.0792`) |
+| `sb_static_cap0` (hypernet muted `1e-6`) | 1.88M | 0.1364 (87.47%) | 14.246 / 0.1165 (84.12%) | 0.2292 (83.34%) | Causal proof: dynamic coeffs cut WT2 KL **-33.8%** |
+| `hyper_v1_r11` (old unstabilized v1) | 2.01M | 0.1245 (86.41%) | 14.225 / 0.1169 (83.45%) | 0.2116 (82.61%) | Stabilized `sb_qkvgo_ortho_r6` cuts WT2 KL **-37.4%** |
+
+Negative ablation results: adding `0.1` target text CE (`WT2 KL 0.0838`) or `0.5` JSD (`0.0854`) hurt relative to pure exact KL (`0.0792`); unscaled MoE shared adapters hurt severely (`loop_moe_r4_m5` `0.1399`, `sb_moe_r8` `0.0982` VAL KL vs `0.0841` with `moe_scale=0.05`), and even scaled MoE trailed attention-only `qkvgo` without avoiding MoE wrapper cost. Note: `hyper_lr_mult` recorded on `hyper_v2_hlr_r11` (`0.0813`) scales hypernet gradients before AdamW and is largely normalized out by AdamW's second moment.
+
+**3. Scaled multi-domain + on-policy training & 6-benchmark evaluation:**
+Training corpus: `600` offline sequences (`153,600` tok: FineWeb-Edu `sample-10BT`, GSM8K train, Python code instructions) mixed with `2×` repeated `88` self-generated `base_k3` on-policy `<|content_thinking|>` rollouts (`22,528` tok from disjoint train prompts), trained with `exact_kl + 2.0 * hidden_cos` (`bs=2×256`, `300` steps = `153.6K` tok for 1M–2M; `400` steps = `204.8K` tok for 6M `k=2`; `350` steps for `k=1` and universal `k ∈ {2,3}`). Standard held-out evaluation (`fast` mode, `cap=4` zero-shot DSpark for adapted `k=2` and `k=3`, `cap=0` for `k=1` and unadapted `base_k2`; `max_tokens=320` including thinking tokens; note 60/50-item screen ran prior to Phase-5A fusion):
+
+| Model | `k` | Params (f16) | VAL KL (top-1) | WT2 PPL / KL | OP KL (top-1) | ARC-C (200) | GSM8K (60) | HE (50) | Rep (G/H %) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `base_k3` (ref, 48v) | 3 | 0 | 0.0000 (100.0%) | 13.009 / 0.0000 | 0.0000 (100.0%) | 63.5% | 96.7% | 42.0% | 0 / 2 |
+| `base_k2` (36v) | 2 | 0 | 0.5923 (70.10%) | 23.886 / 0.6266 | 0.7463 (66.04%) | 52.0% | 11.7% | 6.0% | 38 / 26 |
+| `base_k1` (24v) | 1 | 0 | 0.8012 (62.62%) | 32.757 / 0.9494 | 1.0628 (58.39%) | 41.0% | 1.7% | 0.0% | 87 / 72 |
+| `sb_qkvgo_cc_6m` | 2 | 6.01M (11.5 MiB) | 0.0623 (**90.79%**) | 13.681 / 0.0633 | **0.0930 (88.83%)** | 60.0% | 96.7% | 36.0% | 0 / 2 |
+| `loop_qkvgo_cc_6m` | 2 | 6.15M (11.7 MiB) | **0.0617** (90.72%) | 13.706 / **0.0630** | 0.0940 (88.56%) | **63.0%** | 90.0% | 38.0% | 0 / 0 |
+| `sb_qkvgo_cc_2m` | 2 | 1.79M (3.4 MiB) | 0.0659 (90.31%) | **13.660** / 0.0662 | 0.0977 (88.51%) | **63.0%** | 90.0% | 30.0% | 0 / 0 |
+| `sb_qkvgo_cc_2m_no_onpol` | 2 | 1.79M (3.4 MiB) | 0.0629 (90.75%) | 13.671 / 0.0643 | 0.1072 (87.78%) | 62.0% | 88.3% | 26.0% | 0 / 0 |
+| `loop_qkvgo_cc_2m` | 2 | 2.05M (3.9 MiB) | 0.0652 (90.71%) | 13.698 / 0.0633 | 0.0978 (88.35%) | 61.0% | 91.7% | 34.0% | 0 / 0 |
+| `static_lora_2m` | 2 | 2.03M (3.9 MiB) | 0.0680 (90.42%) | 13.736 / 0.0666 | 0.1046 (88.23%) | 62.5% | 96.7% | 36.0% | 0 / 0 |
+| `hyper_v1_2m` (old v1) | 2 | 2.01M (3.8 MiB) | 0.0731 (89.87%) | 13.827 / 0.0749 | 0.1178 (87.16%) | 60.0% | 88.3% | 36.0% | 0 / 2 |
+| `sb_shared_1m` (1 basis) | 2 | **1.16M (2.2 MiB)** | 0.0665 (90.55%) | 13.732 / 0.0643 | 0.1016 (88.10%) | 61.5% | 91.7% | 32.0% | 0 / 0 |
+| `sb_qkvgo_k1_6m` (24v) | 1 | 5.94M (11.3 MiB) | 0.1701 (84.11%) | 16.113 / 0.2249 | 0.2779 (79.60%) | 50.5% | 65.0% | 28.0% | 0 / 0 |
+| `sb_univ_k23_6m` (`budget_cond`) | 2 | 6.05M (11.6 MiB) | 0.0757 (90.01%) | 13.880 / 0.0735 | 0.1179 (87.29%) | 61.5% | 90.0% | 44.0% | 0 / 0 |
+| `sb_univ_k23_6m` (`budget_cond`) | 3 | 6.05M (11.6 MiB) | 0.0714 (89.87%) | 13.687 / 0.0737 | 0.1147 (87.06%) | 60.0% | 96.7% | 36.0% | 0 / 0 |
+
+Extended evaluation on **GSM8K (`n=150`)** and **full HumanEval (`n=164`, `max_tokens=320`)** post-fusion (`fast`, `cap=4`, zero-shot `[5, 23, 29, 36]` for `k=2`) removed the `n=50–60` sampling noise and aligned strictly monotonically with distillation KL:
+
+| Model | `k` | Params | GSM8K (`n=150`) | Agree vs `k=3` | GSM8K med tok/s (accept) | HumanEval (`n=164`) | HE rep | HE med tok/s (accept) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `base_k3` (ref) | 3 | 0 | `138/150` (92.0%) | 100.0% | 51.8 (3.197) | `45/164` (27.4%) | 0.6% | 52.0 (3.230) |
+| `loop_qkvgo_cc_6m` | 2 | 6.15M | **`133/150` (88.7%)** | 86.7% | **63.9** (`+23.4%`, 3.204) | **`32/164` (19.5%)** | **0.0%** | 63.7 (`+22.5%`, 3.249) |
+| `sb_qkvgo_cc_6m` | 2 | 6.01M | `132/150` (88.0%) | **87.3%** | 61.8 (`+19.3%`, 3.172) | `30/164` (18.3%) | 0.6% | 62.6 (`+20.4%`, 3.235) |
+| `static_lora_2m` | 2 | 2.03M | `131/150` (87.3%) | 85.3% | 63.8 (`+23.2%`, 3.174) | `27/164` (16.5%) | **0.0%** | **65.2** (`+25.4%`, 3.309) |
+
+Key scaling conclusions:
+- **Stabilization persists at 300 steps (>5× sample efficiency):** `sb_qkvgo_ortho_r6` at 60 steps (`WT2 KL 0.0732`) already beat old `hyper_v1_2m` at 300 steps (`0.0749`). At 300 steps, `sb_qkvgo_cc_2m` (`1.79M`) still led `hyper_v1_2m` (`2.01M`) on every LM metric (`OP KL 0.0977 vs 0.1178`, `-17.1%`), ARC (`63.0% vs 60.0%`), GSM8K (`90.0% vs 88.3%`), and repetition (`0/0% vs 0/2%`).
+- **On-policy rollouts matter for generation:** mixing `22.5K` `base_k3` `<|content_thinking|>` tokens traded a tiny offline KL increase (`VAL 0.0629 → 0.0659`) for `-8.9%` on-policy KL (`0.1072 → 0.0977`), `+1.0 pp` ARC, `+1.7 pp` GSM8K (`+5.0 pp` teacher agreement, `86.7% → 91.7%`), and `+4.0 pp` HumanEval(50).
+- **Honest `SB-HyperLoRA` vs `loop_lora` trade-off:** `SB-HyperLoRA` dominates low-budget training (`60` steps) and extreme sharing — the single cross-layer rank-64 basis `sb_shared_1m` (`1.16M`, `2.21 MiB` f16, `0.0044%` of 26B) beat both `static_lora_2m` and `hyper_v1_2m` on all three KL splits at 43% fewer parameters (`61.5%` ARC with `92.0%` teacher agreement, `91.7%` GSM8K(60)). Once trained for `300–400` steps with our `qkvgo + core_coda + exact_kl + h_cos + on-policy` recipe, however, `loop_qkvgo_cc` matches `sb_qkvgo_cc` on KL and extended GSM8K/HumanEval (within 1–2 items, while running `1.1–2.1 tok/s` faster), making `loop_qkvgo_cc_6m` the simplest fast Pareto point at `6M` / `k=2`.
+- **Extreme `k=1` & universal `k ∈ {2,3}`:** removing half the model's total depth (`48 → 24` visits) with an `11.3 MiB` adapter trained in 12.8 min lifted GSM8K(60) from `1.7% → 65.0%` (`+63.3 pp`), HumanEval(50) from `0.0% → 28.0%`, and eliminated repetition (`87%/72% → 0%/0%`). Note on HumanEval `n=164`: `max_tokens=320` includes `<|content_thinking|>` tokens, so harder tail problems truncate more often than the first 50; a residual `-9.1 / -7.9 pp` gap to `base_k3` also remains at `k=2` after `204.8K` training tokens. On `sb_univ_k23_6m`, sharing `per_lp_bias` across `budget_k` drifted `k=3` away from identity (`KL 0 → 0.0714/0.0737`), so conditioning `c_bias` per `budget_k` (or simply bypassing the adapter at `k=3`) is recommended when lossless `k=3` is required.
+
+**4. Fused Metal inference kernels (`metallic/talc.py`) and variable-pass DSpark (`metallic/majorana.py`):**
+- Replaced per-visit `Slice` ops, separate Q/Gate/K/V down/up projections, and multi-kernel hypernetwork execution on `1 <= T <= 8` with a precomputed flat `visit_plan`, coefficient permutation into `_QKVGRBundle.ORDER`, a single fused `_talc_qkvg_up_add_kernel` (reading raw stride-8576 `y` and compact active-block transposed `v_t [r, m_act]` once across all `T=1..8` tokens, respecting exact `xk is xq` / `xv is xq` aliasing on looped passes), and a single-launch `_talc_hyper_v2_kernel` (RMSNorm → `wx` → optional FiLM/extra → SiLU → optional RMSNorm → `wo` → tanh → `c_bias` in one 256-threadgroup kernel per token).
+- Against bare unadapted `k=2` (`45.49 / 45.53 tok/s`, 5 prompts × 128 tokens, `fast`), `sb_qkvgo_cc_6m` `cap=0` jumped `40.19 → 42.68 tok/s` (halving adapter overhead from **`+2.90 → +1.47 ms/tok`**, **1.97×**; incremental hypernet gap vs `loop_6m` `1.39 → 0.66 ms/tok`, **2.11×**) and `cap=4` rose `55.37 → 58.72 tok/s` (median `55.99 → 59.59`); `loop_qkvgo_cc_6m` improved `42.57 → 43.92 tok/s` (`+1.51 → +0.81 ms/tok`) and `cap=4` `57.66 → 61.28 tok/s` (median `63.85`). `T=1` fused vs `B=2` unfused `logit_cos` was `0.998734–0.999864` (matching `base_k2`'s `v7 rel_L2 = 0.0059`).
+- Removing the `--passes 3` block via `dspark_tap_context` (`default_dspark_tap_ids(2) = [5, 23, 29, 36]`, `default_dspark_tap_ids(1) = [5, 11, 17, 24]`) works zero-shot at `k=2` because the adapted target already aligns tightly to `k=3`'s taps (`tap_cos = [0.9455, 0.9634, 0.9824]`), yielding **`59.58 tok/s`** (`accept=2.986`) zero-shot vs `47.5` `base_k3 cap=4` (`[5, 17, 29, 36]` hit `61.49 tok/s`, `accept=3.079`, while omitting visit 29 collapsed to `2.08`). Training `DsparkTapAdapter` at `k=2` did not beat zero-shot taps (`59.14 tok/s` at `taps6_r0`, `6,930` params; ranks `64/128` overfit), so zero-shot stays default for `k=2`. At **`k=1`** (larger tap shift, `val_loss = 0.1702`), a **`6,924`-param (`13.5 KiB` f16) `DsparkTapAdapter(rank=0)`** trained in `6.7 s` lifted throughput from `78.49` (`accept=2.674`) to **`80.69 tok/s`** (`accept=2.761`, `2.38×` vs `base_k3 cap=0` `33.97 tok/s`; single-prompt CLI hit **`86.37 tok/s`** answering `72 km/h`). Across `cap ∈ {3,4,5,6}`, `cap=4` remained fastest for both `k=2` and `k=1`.
+- Parity note: even unmodified frozen `base_k3 cap=4` matches serial greedy SHA on `1/5` of the 5 × 128-token prompts (first diffs at token positions 68, 112, 96, 6) due to FP16 `T=1` GEMV vs `T=5` MMA rounding across sparse top-8-of-128 MoE routing boundaries; `k=2` zero-shot `[5, 23, 29, 36]` matched `2/5` and `k=1` `taps4_r0` matched `2/5`.
+
+Cross-RAM-mode `sb_qkvgo_cc_6m` (`k=2`, zero-shot `[5, 23, 29, 36]`, 5 prompts × 128 tokens, isolated subprocesses):
+
+| Mode | Active GiB | `base_k3` (`cap=0 / 4`) | `k=2` (`cap=0 / 4` zs) | Speedup (`cap=0 / 4`) | `k=2` mean accept |
+|---|---:|---:|---:|---:|---:|
+| `compact` | 5.77 | 19.5 / 22.5 tok/s | **24.0 / 28.4 tok/s** | +23.1% / +26.2% | 2.85 |
+| `slim` | 6.37 | 20.9 / 24.2 tok/s | **26.2 / 30.8 tok/s** | +25.4% / +27.3% | 2.93 |
+| `adaptive@12` | 12.02 | 25.0 / 31.5 tok/s | **32.6 / 39.2 tok/s** | +30.4% / +24.4% | 2.87 |
+| `adaptive@14` | 14.02 | 26.3 / 32.9 tok/s | **34.0 / 42.6 tok/s** | +29.3% / +29.5% | 2.93 |
+| `fast` | 24.53 | 34.0 / 47.5 tok/s | **42.8 / 59.6 tok/s** | +25.9% / +25.5% | 2.99 |
+
 ## Next experiments
 
+- **Scale `k=2` / `k=1` distillation further & add per-`k` bias gating:** extend from `204.8K` tokens / `seq=256` to multi-million-token long-context distillation (with longer HumanEval token budgets and an unquantized BF16 teacher if available) to close the remaining `k=2` gap (`88.7% vs 92.0%` GSM8K `n=150`, `19.5% vs 27.4%` HumanEval `n=164`), and index `c_bias` by `budget_k` so universal multi-`k` adapters stay exact identity at `k=3`.
+- **Native 24-visit drafter distillation for `k=1`:** zero-shot tap remapping already matches `base_k3` acceptance at `k=2` (`3.17–3.31` on GSM8K/HumanEval), whereas `k=1` sits at `2.76` even with `DsparkTapAdapter(rank=0)` (`80.7 tok/s`); fine-tuning the DSpark drafter weights against `k=1` logits could push `k=1` past `100 tok/s`.
+- **Majorana KV quantization, sliding-window circular buffers, and prefix caching:** wire Metallic's quantized KV (`qsdpa`) and chunked prefill / prefix reuse onto Majorana's 48-visit Inkling cache for long-context workloads.
 - **Multi-entry shared-prefix store:** [Prompt Cache](https://arxiv.org/abs/2311.04934) and [SGLang / RadixAttention](https://arxiv.org/abs/2312.07104) generalize single-entry prefix reuse; add byte-bounded multi-prefix eviction only if representative multi-document traffic misses often enough to justify the extra retained KV memory.
 - **Pretrained long-context quality evaluation:** evaluate post-prefill and prefill-quantized fused 4-bit vs 2-bit KV (and KIVI if 2-bit quality lags on needle-in-a-haystack / perplexity benchmarks) on a real cached long-context checkpoint.
 - **Fused RMSNorm / RoPE / residual training kernels:** profile whether fusing remaining elementwise backbone activations in MLX-LM yields further activation-memory savings alongside CCE and SwiGLU on deeper (24–32 layer) models.

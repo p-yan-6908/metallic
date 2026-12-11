@@ -86,6 +86,70 @@ P="$HOME/.venvs/dspark/bin/python"
 
 Generation explicitly loads the **bundled DSpark**, not the alternative DFlash 2 head. It runs offline with the existing complete HF snapshot. Use `--model /path/to/snapshot` for a specific release. The mixed-expert `hf_quant_config.json` is required along with the target weights and `mtp.safetensors`. On this machine the default offline snapshot lacked that file; another cached revision was complete. No re-download or checkpoint edit was needed. Allow sufficient free unified memory for the ~20 GB checkpoint and runtime buffers; the launcher does not wire pages.
 
+### Majorana 1 (1.716-bit packed trellis, text only)
+
+Metallic loads [SyzygyResearch/Majorana-1](https://huggingface.co/SyzygyResearch/Majorana-1) (`inkling_packed_v1`, 5.59 GB text weights) directly on MLX/Metal without PyTorch, `decode.py materialize`, or writing a ~28 GB checkpoint to disk. If the published `dspark-Inkling-2-Mini-Q8_0.gguf` draft is cached, speculative decoding defaults to `cap=4`; otherwise it runs plain greedy (`cap=0`). `metallic-chat` discovers complete cached snapshots automatically.
+
+```sh
+hf download SyzygyResearch/Majorana-1 --revision 286650951c520d657809d1893a1bcf5b47047413 --exclude 'assets/*'
+
+P="$HOME/.venvs/dspark/bin/python"
+"$P" -m metallic.generate --model SyzygyResearch/Majorana-1 --prompt 'What is 9 times 7? Reply with just the number.' --tokens 64
+"$P" -m metallic.majorana --mode slim --cap 0 --prompt 'What is 9 times 7? Reply with just the number.' --tokens 64
+"$P" -m metallic.majorana --mode adaptive --budget-gib 12 --prompt 'What is 9 times 7? Reply with just the number.' --tokens 64
+"$P" -m metallic.bench_majorana --tokens 96 --cap 4 --warmup 1 --repeats 3 --include-adaptive-cap --json results/majorana1-m1max-v2.json
+```
+
+The kernels ([`metallic/majorana_kernels.py`](metallic/majorana_kernels.py), [`metallic/majorana.py`](metallic/majorana.py)) compute directly in Majorana-1's Hadamard-rotated domain:
+- Shared expert `su_bits` across all 128 `gate`/`up` experts rotates each token once; mixed banks launch `gate` and `up` in one Metal grid (`routed_expert_mixed_gate_up`); shared `sv_bits` across trellis `down` experts sums all 8 routes before one inverse `H_768` (rare NVFP4 `down` experts, 8/9,216 matrices, stay unrotated).
+- `expert_run_len<SMALL_T>` deduplicates boundary-crossing sorted runs without splitting at `r % 8` during decode / speculative verification (`n_tokens <= 8`) and uses an `O(1)` 8-aligned partition during large-batch prefill (`n_tokens > 8`).
+- Attention fuses `q`, `gate`, `k`, `v`, and `r` into 3 Metal launches per visit (5-way `fwht_in`, concatenated 8,576-row matmul, 5-way `fwht_out`), cutting 720 attention projection launches/token down to 144.
+- Embedding (`115.9 MB`) decodes requested token rows on demand on GPU (`DCT-9` + `FWHT-256`). Output head (`unembed`, `145.5 MB` packed) exploits `hgs_group == rot_blk == 256` to emit FP32 logits without stock `mlx-vlm`'s 1.85 GB FP32 copy.
+- Modes (`--majorana-mode` / `--mode`):
+  - `compact` (`5.74 GiB` active): untouched native trellis (`0.0` extra rounding).
+  - `slim` (`6.34 GiB` active): bit-exact `E2M5` attention/head plus a **1 MiB** total antipodal `E2M5` V4 codebook (`lut[s ^ 1] ≈ -lut[s]`, 4× smaller than the 4 MiB FP16 tables; per-table `rel_L2` `0.0082–0.0085`).
+  - `adaptive` (`--majorana-budget-gib` / `--budget-gib`, default `12.0`): `slim` plus a budgeted `E2M5` fast-slot expert pool (`AdaptiveExpertCache`, decaying LFU with hysteresis, 3× core-layer weight, and `2.5×` V4 decode-cost priority; pass `--majorana-budget-gib` in `metallic-chat` / `metallic.generate`).
+  - `core` (`11.99 GiB`), `fast-v4` (`20.32 GiB`), `fast` (`24.51 GiB`): expand attention/head and (in `fast`) V1 experts to bit-exact `E2M5`, and expand core (`L06..L17`) or all V4 experts to rotated **`E2M5`** (per-table `rel_L2` `0.0070–0.0071`, lower error than the earlier `INT8` `0.0079–0.0091` and ~3.8× lower than `decode.py`'s `MXFP8` `0.0265–0.0266`). `auto` picks by Metal working set size (`fast` on 64 GiB M1 Max).
+
+Subprocess-isolated M1 Max (64 GiB) benchmark, 4 prompts (`paris`, `9x7`, `salt`, `code`), up to 96 tokens, 1 warmup + 3 interleaved trials, temperature 0 (`reference` is an exact in-memory MLX port of `decode.py`'s spatial `MXFP8` + `BF16` checkpoint):
+
+| Mode / Arm | Load | Active GiB | 871-tok prefill | Mean decode tok/s (`paris / 9x7 / salt / code`) | Logit `rel_L2` vs exact trellis |
+|---|---:|---:|---:|---:|---:|
+| `reference` unfused / fused greedy (`cap=0`) | 33.5 s | 26.99 | 318.9 tok/s | 19.7 / 29.7 (`29.7 / 29.6 / 29.7 / 29.6`) | 0.00868 |
+| `reference` stock / Metallic DSpark (`cap=4`) | 33.5 s | 26.99 | 318.9 tok/s | 20.8 / 36.2 (`37.9 / 48.8 / 28.5 / 29.7`) | 0.00868 |
+| `compact` greedy / DSpark (`cap=4`) | 6.1 s | **5.74** | 133.2 tok/s | 19.4 / 23.5 (`23.7 / 32.9 / 17.8 / 19.6`) | **0.00000** |
+| `slim` greedy / DSpark (`cap=4`) | 10.5 s | 6.34 | 124.5 tok/s | 20.9 / 25.6 (`25.5 / 35.1 / 20.5 / 21.2`) | 0.00420 |
+| `adaptive@8` greedy / DSpark (`cap=4`, 35.3% hit) | 10.3 s | 7.99 | 165.1 tok/s | 23.1 / 28.7 (`29.4 / 39.3 / 21.6 / 24.3`) | 0.00870 |
+| `core` greedy / DSpark (`cap=4`) | 6.8 s | 11.99 | 180.7 tok/s | 25.5 / 30.0\* (`31.8 / 38.0 / 26.1 / 24.1`) | 0.00790 |
+| `adaptive@12` greedy / DSpark (`cap=4`, 66.6% hit) | 6.4 s | 11.99 | 171.9 tok/s | 23.1\* / 29.3\* (`30.4 / 40.5 / 23.1 / 23.1`) | 0.00336 |
+| `adaptive@14` greedy / DSpark (`cap=4`, 75.0% hit) | 6.7 s | 13.99 | 193.7 tok/s | 24.2\* / 31.7\* (`31.5 / 45.2 / 24.4 / 25.6`) | 0.00573 |
+| `fast-v4` greedy / DSpark (`cap=4`) | 8.3 s | 20.32 | 232.2 tok/s | 29.6 / 40.3 (`41.8 / 54.2 / 32.2 / 32.9`) | 0.01229 |
+| **`fast` greedy (`cap=0`)** | **6.5 s** | 24.51 | **333.1 tok/s** | **33.6** (`33.5 / 33.4 / 33.8 / 33.9`) | **0.00374** |
+| **`fast` DSpark (`cap=4`)** | **6.5 s** | 24.51 | **333.1 tok/s** | **49.0** (`49.9 / 66.6 / 39.8 / 39.7`) | **0.00374** |
+
+\*In the 23-minute full sweep (`results/majorana1-m1max-v2.json`), `adaptive@12`, `adaptive@14`, and `core` hit a ~15% mid-run thermal dip with unchanged cache hit rates. In a dedicated cool head-to-head run ([`results/majorana1-adaptive-vs-core-m1max.json`](results/majorana1-adaptive-vs-core-m1max.json)), **`adaptive@12` beat `core` at identical `11.99 GiB` active RAM** (`194.7` vs `193.4 tok/s` prefill, **`26.0 / 33.1`** vs `25.6 / 32.3 tok/s` greedy/DSpark, `64.1%` hit), and **`adaptive@14`** reached `209.6 tok/s` prefill and **`27.0 / 35.1 tok/s`** (`72.4%` hit — within 3% of `reference` `36.2 tok/s` at half the RAM).
+
+Optional dynamic draft width (`--adaptive-cap` / `--majorana-adaptive-cap`, via `PrefixCap`) improved `compact` (`24.3` vs `23.5 tok/s`, all-match) and `core` (`30.8` vs `30.0`), and peaked at **`70.3 tok/s`** on `9x7` (`fast`), but trailed fixed `cap=4` on average across `slim`, `adaptive`, `fast-v4`, and `fast`, so fixed `cap=4` stays the default. All static modes were deterministic across repeats on `greedy` and `dspark`, with `KL = 0.0`, `cosine >= 0.999969`, and exact `top-1` probe agreement vs exact trellis (`adaptive` can vary across repeats as hot experts shift between antipodal LUT and E2M5 fast slots). Speculative verification can still differ from serial greedy at near-tied tokens; use `--cap 0` when strict serial order is required. [v2 raw report](results/majorana1-m1max-v2.json) · [v1 baseline](results/majorana1-m1max.json) · [Phase 1 profile](results/majorana1-phase1-profile.json) · [implementation & negative results](RESEARCH.md#majorana-1-v2-inference-and-talc--hyperlora).
+
+#### Differentiable packed training & Talc / HyperLoRA on Majorana 1
+
+Metallic supports training frozen-backbone adapters directly through Majorana-1's packed Metal kernels — including **`compact` mode at `5.30 GiB` active / `6.44 GiB` peak** (`seq=63`, 48 visits with gradient checkpointing) — without permanently dequantizing the 26B weights:
+- [`metallic/majorana_train.py`](metallic/majorana_train.py): custom MLX VJPs (`fwht_block_diff`, `rot_dense_{e2m5,v1_4}_diff`, scalar `routed_expert_dx` plus coalesced `16×128` `simdgroup_half8x8` MMA `routed_expert_dx_e2m5` up to **17.2× faster** at `T=512`, `fused_moe_mid_diff`, `fused_moe_combine_diff`), 2-pass streaming exact full-200,058-vocab `majorana_distill_loss` (`KL` / `JSD` / `CE` / hidden cosine, `self_kl = 2.38e-7`), 2-pass `majorana_head_loss`, `eval_exact_metrics`, frozen-prelude `stop_gradient`, `module_checkpoint`, and runtime pure-MLX differentiable fallbacks for `mlx-vlm`'s inference-only Inkling 2 custom kernels (**~139–150 tok/s** `k=2` uncheckpointed training on M1 Max, **~4.8–5.0×** faster than the initial `30 tok/s`).
+- [`metallic/talc.py`](metallic/talc.py): identity-initialized (`step0_max_abs_diff = 0.0`) static LoRA, loop-specific LoRA, stabilized `SB-HyperLoRA` (`hyper_coeff` with `v_init_mode="fan_out"`, thin-QR `ortho_init`, `hyper_norm`, `per_lp_bias`, `per_lp_head`, `hyper_film`, `pass_feedback`, `budget_cond`, and `layer_scope="core_coda"`), cross-layer shared-basis HyperLoRA, `hyper_expert`, dynamic loop routers, recurrent cross-loop memory, dynamic message refinement, `ExitController`, and variable-pass DSpark remapping (`default_dspark_tap_ids`, `DsparkTapAdapter`, `dspark_tap_context`). At inference, `talc_inference_context` pre-rotates attention adapter bases into the spatial domain once (`H^T = H`, zero extra FWHTs), pre-folds static hypernet conditioning into a flat `visit_plan`, fuses `q/gate/k/v` up-projection + residual add (`_talc_qkvg_up_add_kernel`) and single-launch hypernetwork evaluation (`_talc_hyper_v2_kernel`) for `1 <= T <= 8`, and preserves `SCHEDULE_EVERY` async pipelining.
+- [`metallic/bench_talc.py`](metallic/bench_talc.py): reproducible parameter-matched ablation runner (`vjp-bench`, `loop-eval`, `distill-k2`, `adapt-k3`, `exit-gate`).
+
+```sh
+# Run parameter-matched Talc / HyperLoRA ablations and save the best k=2 adapter:
+"$P" -m metallic.bench_talc --mode fast --save-best-k2 ./my-talc-k2 --json results/majorana1-talc-ablations-m1max.json
+
+# Run inference with a saved Talc adapter at k=2 core passes (add --cap 4 for zero-shot 36-visit DSpark speculation;
+# non-default --passes defaults to --cap 0 unless --cap > 0, --draft, or a saved dspark_tap_adapter.json is present):
+"$P" -m metallic.majorana --mode adaptive --budget-gib 12 --talc-adapter ./my-talc-k2 --passes 2 --cap 4 \
+  --prompt 'A train travels 180 km at 60 km/h and returns at 90 km/h. What is its average speed?' --tokens 160
+```
+
+On the scaled zero-leakage multi-domain + on-policy `<|content_thinking|>` distillation study (exact 200K-vocab `KL + 2.0 * hidden_cos`; [34-arm ablations](results/majorana1-sb-hyperlora-ablations-m1max.json), [10-model benchmark JSON](results/majorana1-sb-hyperlora-scale-m1max.json), [variable-pass DSpark JSON](results/majorana1-k2-dspark-m1max.json)), stabilized `SB-HyperLoRA` occupied all top 18 of 34 controlled 60-step arms (`WT2 KL 0.0732` vs `0.0829` `loop_lora`, `0.0968` `static_lora`, `0.1169` old `hyper_v1`, achieving >5× sample efficiency over `hyper_v1`), and a `1.16M`-param (`2.21 MiB` f16) single cross-layer shared basis beat `2M` static LoRA and `hyper_v1` on all LM KL splits (`91.7%` GSM8K `n=60`, `61.5%` ARC-C `n=200`). After full `400`-step (`204.8K`-token) distillation at `k=2`, `loop_qkvgo_cc_6m` (`6.15M`) and `sb_qkvgo_cc_6m` (`6.01M`) recovered unadapted `k=2` from `11.7%` GSM8K / `6.0%` HumanEval (`38%/26%` repetition) to **`88.7%` / `88.0%`** on extended GSM8K (`n=150`, vs `92.0%` `base_k3`, `87.3%` `static_lora_2m`; `0%` rep) and **`19.5%` / `18.3%`** on full HumanEval (`n=164`, `max_tokens=320` incl. thinking, vs `27.4%` `base_k3`, `16.5%` `static_lora_2m`), matching `base_k3` DSpark acceptance (`3.17–3.25`) zero-shot at **`61.8–63.9 tok/s`** median (`+19.3%` to `+23.4%` vs `51.8–52.0 tok/s` `base_k3 cap=4`). Across RAM modes (5 prompts × 128 tok, `sb_qkvgo_cc_6m` `k=2`, fused Metal decode cutting adapter overhead `2.90 → 1.47 ms/tok`), throughput reached **`24.0 / 28.4 tok/s`** (`compact`, `5.77 GiB`), **`26.2 / 30.8`** (`slim`, `6.37 GiB`), **`32.6 / 39.2`** (`adaptive@12`, `12.02 GiB`), **`34.0 / 42.6`** (`adaptive@14`, `14.02 GiB`), and **`42.8 / 59.6`** (`fast`, `24.53 GiB`, vs `34.0 / 47.5` `base_k3`). Extreme `k=1` (24 visits, half total depth, `5.94M`) recovered GSM8K(60) from `1.7% → 65.0%` and HumanEval(50) from `0.0% → 28.0%` (`0%` rep), decoding at **`66.1 tok/s`** greedy and **`80.7 tok/s`** with a `13.5 KiB` (`6,924`-param) `DsparkTapAdapter(rank=0)` (peaking at `86.4 tok/s` on CLI smoke). See [full tables, diagnoses & caveats](RESEARCH.md#sb-hyperlora-scaling-fused-metal-engine-and-variable-pass-dspark) (and the earlier 22-step baseline in [raw JSON](results/majorana1-talc-ablations-m1max.json)).
+
 ## Original v1 measurements
 
 Apple M1 Max (32 GPU cores, 64 GiB), MLX 0.32.5, `mlx-dspark` 0.21.4, `mlx-vlm` 0.8.1. Target snapshot `c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. One stream, temperature 0. The inference numbers are **actual generated tokens/s**, not draft guesses/s. Each number is the mean of per-prompt median decode rates across 3 interleaved trials, excluding load and prefill. End-to-end rates including prefill, tokens per round and token-sequence hashes are in the JSON.

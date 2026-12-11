@@ -1,0 +1,2032 @@
+{
+  "checkpoint": {
+    "repo": "SyzygyResearch/Majorana-1",
+    "revision": "286650951c520d657809d1893a1bcf5b47047413"
+  },
+  "mode": "fast",
+  "load_s": 2.84,
+  "active_load_gib": 24.025,
+  "env": {
+    "device": "Apple M1 Max",
+    "mlx": "0.32.5"
+  },
+  "data": {
+    "train_seqs": 24,
+    "train_tokens": 1956,
+    "val_seqs": 12,
+    "val_tokens": 932,
+    "ood_seqs": 6,
+    "ood_tokens": 298,
+    "max_len": 88
+  },
+  "vjp_bench": {
+    "seq_len": 87,
+    "params": {
+      "adapter_type": "hyper_coeff",
+      "total_params": 2247457,
+      "total_mib": 8.573,
+      "by_group": {
+        "attn_basis": 1858560,
+        "hyper_net": 156385,
+        "router_bias": 9216,
+        "memory_cell": 223296
+      }
+    },
+    "step0_max_abs_diff": 0.0,
+    "step_ms": [
+      4034.1,
+      3818.6,
+      3841.8
+    ],
+    "losses_3_steps": [
+      0.85161,
+      0.84439,
+      0.77703
+    ],
+    "grad_norms": [
+      0.0319,
+      0.0454,
+      0.2425
+    ],
+    "active_gib": 24.066,
+    "peak_gib": 25.283
+  },
+  "loop_eval": {
+    "k=1": {
+      "visits": 24,
+      "tokens": 932,
+      "mean_ce": 1.87466,
+      "ppl": 6.5186,
+      "by_domain_ce": {
+        "code": 0.9476,
+        "logic": 2.4518,
+        "math": 1.423,
+        "science": 2.9728
+      },
+      "mean_kl_vs_k3": 0.7951,
+      "top1_agree_vs_k3": 0.676,
+      "mean_greedy_tok_s": 41.53,
+      "answers": {
+        "paris": "The user asks for the capital of France. I know the answer is Paris. The user wants just the city name. I should answer with just the city name.Paris",
+        "9x7": "The user asks for 9 times 7. 9 times 7 = 63. Reply with just the number.63",
+        "math": "The average speed is harmonic mean of harmonic mean of harmonic mean of harmonic mean of harmonic mean of harmonic mean of harmonic mean of harmonic mean of har"
+      }
+    },
+    "k=2": {
+      "visits": 36,
+      "tokens": 932,
+      "mean_ce": 1.54643,
+      "ppl": 4.6947,
+      "by_domain_ce": {
+        "code": 0.8226,
+        "logic": 1.9692,
+        "math": 1.1769,
+        "science": 2.4443
+      },
+      "mean_kl_vs_k3": 0.46234,
+      "top1_agree_vs_k3": 0.7983,
+      "mean_greedy_tok_s": 25.87,
+      "answers": {
+        "paris": "The user asks for the capital of France. I know this: Paris. Need just city name. Ensure no extra words. Final answer just Paris.Paris",
+        "9x7": "multiplication 9 times 7. 9*7 = 9*7 = 63. Need answer just number. Ensure no extra text.63",
+        "math": "time: 60 km/h 60 km/h 60 km return 90 km/h 60 km/h 60 km/h 60 km/h 60 km/km 60 km/h"
+      }
+    },
+    "k=3": {
+      "visits": 48,
+      "tokens": 932,
+      "mean_ce": 1.14392,
+      "ppl": 3.1391,
+      "by_domain_ce": {
+        "code": 0.4053,
+        "logic": 1.5532,
+        "math": 0.8922,
+        "science": 1.9716
+      },
+      "mean_kl_vs_k3": 0.02773,
+      "top1_agree_vs_k3": 1.0,
+      "mean_greedy_tok_s": 18.96,
+      "answers": {
+        "paris": "The user asks for the capital of France and wants just the city name. This is a simple factual question. The capital of France is Paris. Need reply with just ci",
+        "9x7": "The user asks: What is 9 times 7? Reply with just the number.\n9*7 = 63. Need final just number. Ensure no extra text.63",
+        "math": "The user wants a concise answer. Average speed = total distance / total time.\n\nDistance each way = 180 km. Total distance = 360 km.\nTime outbound = 180/60 = 3 h"
+      }
+    },
+    "k=4": {
+      "visits": 60,
+      "tokens": 932,
+      "mean_ce": 1.42666,
+      "ppl": 4.1648,
+      "by_domain_ce": {
+        "code": 0.6495,
+        "logic": 1.9287,
+        "math": 1.0428,
+        "science": 2.3366
+      },
+      "mean_kl_vs_k3": 0.33285,
+      "top1_agree_vs_k3": 0.8487,
+      "mean_greedy_tok_s": 14.88,
+      "answers": {
+        "paris": "The user asks for the capital of France. This is a simple factual question. The answer is Paris. They want just the city name. I should answer with just \"Paris\"",
+        "9x7": "The user wants just the number. 9 times 7 is 63. Need answer just number. Ensure no extra text.63",
+        "math": "The train travels 180 km at 60 km/h and returns at 90 km/h.\n\nAverage speed = total distance / total time\n\nTotal distance = 180 km + 180 km = 180 km"
+      }
+    }
+  },
+  "distill_k2": {
+    "base_k3": {
+      "tokens": 932,
+      "mean_ce": 1.14392,
+      "ppl": 3.1391,
+      "by_domain_ce": {
+        "code": 0.4053,
+        "logic": 1.5532,
+        "math": 0.8922,
+        "science": 1.9716
+      },
+      "mean_kl_vs_k3": 0.02773,
+      "top1_agree_vs_k3": 1.0
+    },
+    "base_k3_ood": {
+      "tokens": 298,
+      "mean_ce": 1.99612,
+      "ppl": 7.3605,
+      "by_domain_ce": {
+        "astronomy": 2.0661,
+        "culinary": 1.8149,
+        "economics": 1.907,
+        "history": 2.1648,
+        "linguistics": 1.928,
+        "music": 2.0378
+      },
+      "mean_kl_vs_k3": 0.03545,
+      "top1_agree_vs_k3": 1.0
+    },
+    "base_k2": {
+      "tokens": 932,
+      "mean_ce": 1.54643,
+      "ppl": 4.6947,
+      "by_domain_ce": {
+        "code": 0.8226,
+        "logic": 1.9692,
+        "math": 1.1769,
+        "science": 2.4443
+      },
+      "mean_kl_vs_k3": 0.46234,
+      "top1_agree_vs_k3": 0.7983,
+      "ood": {
+        "tokens": 298,
+        "mean_ce": 2.75587,
+        "ppl": 15.7347,
+        "by_domain_ce": {
+          "astronomy": 2.8359,
+          "culinary": 2.5788,
+          "economics": 2.2536,
+          "history": 2.8874,
+          "linguistics": 2.8934,
+          "music": 2.9128
+        },
+        "mean_kl_vs_k3": 0.64934,
+        "top1_agree_vs_k3": 0.7315
+      },
+      "inference": {
+        "mean_greedy_tok_s": 25.98,
+        "answers": {
+          "paris": "The user asks for the capital of France. I know this: Paris. Need just city name. Ensure no extra words. Final answer just Paris.Paris",
+          "9x7": "multiplication 9 times 7. 9*7 = 9*7 = 63. Need answer just number. Ensure no extra text.63",
+          "math": "time: 60 km/h 60 km/h 60 km return 90 km/h 60 km/h 60 km/h 60 km/h 60 km/km 60 km/h"
+        }
+      }
+    },
+    "arms": [
+      {
+        "arm": "static_lora_r12",
+        "config": {
+          "adapter_type": "static",
+          "rank": 12,
+          "alpha": 12.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 2,
+          "hyper_hidden": 64,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": false,
+          "adapt_moe_shared": false,
+          "moe_rank": 16,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": false,
+          "router_rank": 0,
+          "mem_dim": 0,
+          "dynamic_messages": false,
+          "msg_rank": 16,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 7
+        },
+        "params": {
+          "adapter_type": "static",
+          "total_params": 2027520,
+          "total_mib": 7.734,
+          "by_group": {
+            "attn_static": 2027520
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 22,
+        "grad_accum": 2,
+        "median_step_ms": 5575.3,
+        "peak_train_gib": 25.314,
+        "active_after_gib": 24.087,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 0.33802,
+            "grad_norm": 0.0045,
+            "ms": 5074.5
+          },
+          {
+            "step": 3,
+            "loss": 0.59385,
+            "grad_norm": 0.0203,
+            "ms": 5752.6
+          },
+          {
+            "step": 5,
+            "loss": 0.25235,
+            "grad_norm": 0.0519,
+            "ms": 5747.4
+          },
+          {
+            "step": 6,
+            "loss": 0.24643,
+            "grad_norm": 0.0508,
+            "ms": 5140.7
+          },
+          {
+            "step": 9,
+            "loss": 0.1182,
+            "grad_norm": 0.0899,
+            "ms": 5301.1
+          },
+          {
+            "step": 10,
+            "loss": 0.1204,
+            "grad_norm": 0.0998,
+            "ms": 5344.2
+          },
+          {
+            "step": 11,
+            "loss": 0.10733,
+            "grad_norm": 0.075,
+            "ms": 5737.5
+          },
+          {
+            "step": 12,
+            "loss": 0.19051,
+            "grad_norm": 0.1699,
+            "ms": 5775.9
+          },
+          {
+            "step": 15,
+            "loss": 0.13435,
+            "grad_norm": 0.0555,
+            "ms": 5229.9
+          },
+          {
+            "step": 18,
+            "loss": 0.1027,
+            "grad_norm": 0.0445,
+            "ms": 5078.0
+          },
+          {
+            "step": 21,
+            "loss": 0.13102,
+            "grad_norm": 0.0733,
+            "ms": 5575.3
+          },
+          {
+            "step": 22,
+            "loss": 0.05446,
+            "grad_norm": 0.0228,
+            "ms": 5261.7
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 1.22882,
+          "ppl": 3.4172,
+          "by_domain_ce": {
+            "code": 0.4666,
+            "logic": 1.7052,
+            "math": 0.8666,
+            "science": 2.1253
+          },
+          "mean_kl_vs_k3": 0.123,
+          "top1_agree_vs_k3": 0.9077
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 2.09057,
+          "ppl": 8.0895,
+          "by_domain_ce": {
+            "astronomy": 2.0982,
+            "culinary": 1.891,
+            "economics": 1.9485,
+            "history": 2.3987,
+            "linguistics": 2.0451,
+            "music": 2.0667
+          },
+          "mean_kl_vs_k3": 0.14104,
+          "top1_agree_vs_k3": 0.8423
+        },
+        "inference": {
+          "mean_greedy_tok_s": 24.28,
+          "answers": {
+            "paris": "The user asks for the capital of France, reply with just the city name. Need answer only city name. France capital is Paris. Ensure no extra words. Final should",
+            "9x7": "The user asks: What is 9 times 7? Reply with just the number.\n\n9 * 7 = 63.\n\nNeed to reply with just the number. No extra text.63",
+            "math": "The user wants a concise answer. Need compute average speed for round trip: total distance = 2*180 = 360 km. Time outbound = 180/60 = 3 h. Return = 180/"
+          }
+        }
+      },
+      {
+        "arm": "loop_lora_r6x2",
+        "config": {
+          "adapter_type": "loop",
+          "rank": 6,
+          "alpha": 6.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 2,
+          "hyper_hidden": 64,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": false,
+          "adapt_moe_shared": false,
+          "moe_rank": 16,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": false,
+          "router_rank": 0,
+          "mem_dim": 0,
+          "dynamic_messages": false,
+          "msg_rank": 16,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 7
+        },
+        "params": {
+          "adapter_type": "loop",
+          "total_params": 2027520,
+          "total_mib": 7.734,
+          "by_group": {
+            "attn_loop": 2027520
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 22,
+        "grad_accum": 2,
+        "median_step_ms": 5796.8,
+        "peak_train_gib": 25.319,
+        "active_after_gib": 24.092,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 0.33802,
+            "grad_norm": 0.003,
+            "ms": 5350.3
+          },
+          {
+            "step": 3,
+            "loss": 0.59178,
+            "grad_norm": 0.0132,
+            "ms": 5893.1
+          },
+          {
+            "step": 5,
+            "loss": 0.27001,
+            "grad_norm": 0.0437,
+            "ms": 6011.5
+          },
+          {
+            "step": 6,
+            "loss": 0.30378,
+            "grad_norm": 0.0525,
+            "ms": 5261.7
+          },
+          {
+            "step": 9,
+            "loss": 0.08438,
+            "grad_norm": 0.0376,
+            "ms": 5479.7
+          },
+          {
+            "step": 10,
+            "loss": 0.07909,
+            "grad_norm": 0.0439,
+            "ms": 5514.9
+          },
+          {
+            "step": 11,
+            "loss": 0.07184,
+            "grad_norm": 0.0296,
+            "ms": 5942.4
+          },
+          {
+            "step": 12,
+            "loss": 0.14391,
+            "grad_norm": 0.0691,
+            "ms": 5876.1
+          },
+          {
+            "step": 15,
+            "loss": 0.10837,
+            "grad_norm": 0.0389,
+            "ms": 5491.6
+          },
+          {
+            "step": 18,
+            "loss": 0.0895,
+            "grad_norm": 0.0335,
+            "ms": 5232.4
+          },
+          {
+            "step": 21,
+            "loss": 0.11433,
+            "grad_norm": 0.0584,
+            "ms": 5796.8
+          },
+          {
+            "step": 22,
+            "loss": 0.05369,
+            "grad_norm": 0.0226,
+            "ms": 5396.7
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 1.22945,
+          "ppl": 3.4193,
+          "by_domain_ce": {
+            "code": 0.4228,
+            "logic": 1.7604,
+            "math": 0.8929,
+            "science": 2.0892
+          },
+          "mean_kl_vs_k3": 0.11452,
+          "top1_agree_vs_k3": 0.9077
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 2.10328,
+          "ppl": 8.193,
+          "by_domain_ce": {
+            "astronomy": 2.0524,
+            "culinary": 1.9564,
+            "economics": 2.0572,
+            "history": 2.2908,
+            "linguistics": 2.1206,
+            "music": 2.0929
+          },
+          "mean_kl_vs_k3": 0.14294,
+          "top1_agree_vs_k3": 0.8658
+        },
+        "inference": {
+          "mean_greedy_tok_s": 24.2,
+          "answers": {
+            "paris": "The user asks for the capital of France. The capital of France is Paris. Need reply with just city name. Ensure no extra words. Final should be exactly \"Paris\".",
+            "9x7": "The user asks: What is 9 times 7? Reply with just the number.\n\n9 \u00d7 7 = 63.\n\nNeed to reply with just the number. No extra text.63",
+            "math": "The user wants a concise answer. Let me compute.\n\nDistance = 180 km.\nTime outbound = 180/60 = 3 hours.\nTime return = 180/90 = 2 hours."
+          }
+        }
+      },
+      {
+        "arm": "hyper_coeff_r11",
+        "config": {
+          "adapter_type": "hyper_coeff",
+          "rank": 11,
+          "alpha": 11.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 2,
+          "hyper_hidden": 64,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": false,
+          "adapt_moe_shared": false,
+          "moe_rank": 16,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": false,
+          "router_rank": 0,
+          "mem_dim": 0,
+          "dynamic_messages": false,
+          "msg_rank": 16,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 7
+        },
+        "params": {
+          "adapter_type": "hyper_coeff",
+          "total_params": 2012833,
+          "total_mib": 7.678,
+          "by_group": {
+            "attn_basis": 1858560,
+            "hyper_net": 154273
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 22,
+        "grad_accum": 2,
+        "median_step_ms": 5595.2,
+        "peak_train_gib": 25.318,
+        "active_after_gib": 24.09,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 0.33802,
+            "grad_norm": 0.0059,
+            "ms": 5033.6
+          },
+          {
+            "step": 3,
+            "loss": 0.59902,
+            "grad_norm": 0.0232,
+            "ms": 5734.5
+          },
+          {
+            "step": 5,
+            "loss": 0.32021,
+            "grad_norm": 0.3577,
+            "ms": 5694.0
+          },
+          {
+            "step": 6,
+            "loss": 0.30716,
+            "grad_norm": 0.1551,
+            "ms": 5048.2
+          },
+          {
+            "step": 9,
+            "loss": 0.11897,
+            "grad_norm": 0.1113,
+            "ms": 5315.9
+          },
+          {
+            "step": 10,
+            "loss": 0.12939,
+            "grad_norm": 0.1759,
+            "ms": 5329.7
+          },
+          {
+            "step": 11,
+            "loss": 0.10506,
+            "grad_norm": 0.0844,
+            "ms": 5784.5
+          },
+          {
+            "step": 12,
+            "loss": 0.16312,
+            "grad_norm": 0.1792,
+            "ms": 5729.2
+          },
+          {
+            "step": 15,
+            "loss": 0.12178,
+            "grad_norm": 0.1443,
+            "ms": 5237.6
+          },
+          {
+            "step": 18,
+            "loss": 0.102,
+            "grad_norm": 0.1465,
+            "ms": 5022.6
+          },
+          {
+            "step": 21,
+            "loss": 0.0929,
+            "grad_norm": 0.1772,
+            "ms": 5595.2
+          },
+          {
+            "step": 22,
+            "loss": 0.07468,
+            "grad_norm": 0.1553,
+            "ms": 5223.9
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 1.22613,
+          "ppl": 3.408,
+          "by_domain_ce": {
+            "code": 0.4548,
+            "logic": 1.7217,
+            "math": 0.8879,
+            "science": 2.0957
+          },
+          "mean_kl_vs_k3": 0.11426,
+          "top1_agree_vs_k3": 0.9056
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 2.13104,
+          "ppl": 8.4237,
+          "by_domain_ce": {
+            "astronomy": 2.1601,
+            "culinary": 1.8507,
+            "economics": 2.0029,
+            "history": 2.3415,
+            "linguistics": 2.1793,
+            "music": 2.1771
+          },
+          "mean_kl_vs_k3": 0.1408,
+          "top1_agree_vs_k3": 0.8893
+        },
+        "inference": {
+          "mean_greedy_tok_s": 23.4,
+          "answers": {
+            "paris": "The user asks: \"What is the capital of France? Reply with just the city name.\" Need answer just city name. Need ensure no extra text. Capital of France is Paris",
+            "9x7": "The user asks: What is 9 times 7? Reply with just the number.\n\n9 \u00d7 7 = 63.\n\nNeed reply with just the number. Final should be just \"63\". Ensure no extra",
+            "math": "The user wants a concise answer. Let me compute.\n\nOutbound: 180 km at 60 km/h \u2192 time = 180/60 = 3 hours.\nReturn: 180 km at 90"
+          }
+        }
+      },
+      {
+        "arm": "hyper_shared_r64",
+        "config": {
+          "adapter_type": "hyper_coeff",
+          "rank": 64,
+          "alpha": 32.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 2,
+          "hyper_hidden": 96,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": true,
+          "adapt_moe_shared": false,
+          "moe_rank": 16,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": false,
+          "router_rank": 0,
+          "mem_dim": 0,
+          "dynamic_messages": false,
+          "msg_rank": 16,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 7
+        },
+        "params": {
+          "adapter_type": "hyper_coeff",
+          "total_params": 1147680,
+          "total_mib": 4.378,
+          "by_group": {
+            "attn_basis": 901120,
+            "hyper_net": 246560
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 22,
+        "grad_accum": 2,
+        "median_step_ms": 5468.7,
+        "peak_train_gib": 25.284,
+        "active_after_gib": 24.07,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 0.33802,
+            "grad_norm": 0.0037,
+            "ms": 4997.1
+          },
+          {
+            "step": 3,
+            "loss": 0.58893,
+            "grad_norm": 0.0141,
+            "ms": 5671.1
+          },
+          {
+            "step": 5,
+            "loss": 0.33938,
+            "grad_norm": 0.1215,
+            "ms": 5635.9
+          },
+          {
+            "step": 6,
+            "loss": 0.34455,
+            "grad_norm": 0.1073,
+            "ms": 4976.1
+          },
+          {
+            "step": 9,
+            "loss": 0.08292,
+            "grad_norm": 0.0414,
+            "ms": 5205.7
+          },
+          {
+            "step": 10,
+            "loss": 0.1002,
+            "grad_norm": 0.0595,
+            "ms": 5245.8
+          },
+          {
+            "step": 11,
+            "loss": 0.10975,
+            "grad_norm": 0.0703,
+            "ms": 5639.3
+          },
+          {
+            "step": 12,
+            "loss": 0.17805,
+            "grad_norm": 0.116,
+            "ms": 5632.1
+          },
+          {
+            "step": 15,
+            "loss": 0.14726,
+            "grad_norm": 0.0642,
+            "ms": 5266.5
+          },
+          {
+            "step": 18,
+            "loss": 0.10616,
+            "grad_norm": 0.0438,
+            "ms": 4985.1
+          },
+          {
+            "step": 21,
+            "loss": 0.13155,
+            "grad_norm": 0.082,
+            "ms": 5468.7
+          },
+          {
+            "step": 22,
+            "loss": 0.06055,
+            "grad_norm": 0.0302,
+            "ms": 5150.0
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 1.24874,
+          "ppl": 3.4859,
+          "by_domain_ce": {
+            "code": 0.4337,
+            "logic": 1.776,
+            "math": 0.9027,
+            "science": 2.1344
+          },
+          "mean_kl_vs_k3": 0.12778,
+          "top1_agree_vs_k3": 0.9109
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 2.14867,
+          "ppl": 8.5734,
+          "by_domain_ce": {
+            "astronomy": 2.1874,
+            "culinary": 1.9711,
+            "economics": 1.9624,
+            "history": 2.3842,
+            "linguistics": 2.089,
+            "music": 2.1962
+          },
+          "mean_kl_vs_k3": 0.16247,
+          "top1_agree_vs_k3": 0.8456
+        },
+        "inference": {
+          "mean_greedy_tok_s": 23.1,
+          "answers": {
+            "paris": "The user asks for the capital of France, reply with just the city name. Need answer only city name. France capital is Paris. Ensure no extra words. Final should",
+            "9x7": "The user asks: What is 9 times 7? Reply with just the number.\n\n9 * 7 = 63.\n\nNeed to reply with just the number. No extra text.63",
+            "math": "The user wants a concise answer. Let me compute.\n\nOutbound: 180 km at 60 km/h = 3 hours.\nReturn: 180 km at 90 km/h = 2 hours"
+          }
+        }
+      },
+      {
+        "arm": "hyper_expert",
+        "config": {
+          "adapter_type": "hyper_expert",
+          "rank": 7,
+          "alpha": 7.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 2,
+          "hyper_hidden": 64,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": false,
+          "adapt_moe_shared": false,
+          "moe_rank": 16,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": false,
+          "router_rank": 0,
+          "mem_dim": 0,
+          "dynamic_messages": false,
+          "msg_rank": 16,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 7
+        },
+        "params": {
+          "adapter_type": "hyper_expert",
+          "total_params": 2025653,
+          "total_mib": 7.727,
+          "by_group": {
+            "attn_basis": 1182720,
+            "expert_basis": 663552,
+            "expert_emb": 24576,
+            "expert_hyper_w": 256,
+            "expert_hyper_b": 16,
+            "hyper_net": 154533
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 22,
+        "grad_accum": 2,
+        "median_step_ms": 5802.8,
+        "peak_train_gib": 25.306,
+        "active_after_gib": 24.09,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 0.33802,
+            "grad_norm": 0.005,
+            "ms": 5386.1
+          },
+          {
+            "step": 3,
+            "loss": 0.60525,
+            "grad_norm": 0.0215,
+            "ms": 5900.6
+          },
+          {
+            "step": 5,
+            "loss": 0.36881,
+            "grad_norm": 0.3072,
+            "ms": 5918.0
+          },
+          {
+            "step": 6,
+            "loss": 0.37764,
+            "grad_norm": 0.33,
+            "ms": 5248.8
+          },
+          {
+            "step": 9,
+            "loss": 0.14145,
+            "grad_norm": 0.1523,
+            "ms": 5551.4
+          },
+          {
+            "step": 10,
+            "loss": 0.20528,
+            "grad_norm": 0.1864,
+            "ms": 5607.6
+          },
+          {
+            "step": 11,
+            "loss": 0.11173,
+            "grad_norm": 0.1519,
+            "ms": 5907.7
+          },
+          {
+            "step": 12,
+            "loss": 0.19828,
+            "grad_norm": 0.2648,
+            "ms": 5911.9
+          },
+          {
+            "step": 15,
+            "loss": 0.14983,
+            "grad_norm": 0.2308,
+            "ms": 5458.8
+          },
+          {
+            "step": 18,
+            "loss": 0.09753,
+            "grad_norm": 0.22,
+            "ms": 5311.4
+          },
+          {
+            "step": 21,
+            "loss": 0.16227,
+            "grad_norm": 0.8775,
+            "ms": 5802.8
+          },
+          {
+            "step": 22,
+            "loss": 0.06181,
+            "grad_norm": 0.1199,
+            "ms": 5428.8
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 1.24065,
+          "ppl": 3.4579,
+          "by_domain_ce": {
+            "code": 0.4443,
+            "logic": 1.7526,
+            "math": 0.8945,
+            "science": 2.1306
+          },
+          "mean_kl_vs_k3": 0.11972,
+          "top1_agree_vs_k3": 0.9109
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 2.1624,
+          "ppl": 8.692,
+          "by_domain_ce": {
+            "astronomy": 2.2774,
+            "culinary": 1.8607,
+            "economics": 2.1163,
+            "history": 2.4083,
+            "linguistics": 2.1636,
+            "music": 2.1088
+          },
+          "mean_kl_vs_k3": 0.16652,
+          "top1_agree_vs_k3": 0.8557
+        },
+        "inference": {
+          "mean_greedy_tok_s": 22.04,
+          "answers": {
+            "paris": "The user asks for the capital of France, reply with just the city name. Need answer only city name. France's capital is Paris. Need final exactly \"Paris\". Ensur",
+            "9x7": "The user asks: What is 9 times 7? Reply with just the number.\n\n9 * 7 = 63.\n\nNeed final answer just the number. No extra text. Ensure no hidden thinking in final",
+            "math": "The user wants a concise answer. Need compute average speed for round trip. Total distance = 360 km. Time outbound = 180/60 = 3 h. Return = 180/90 = 2 h"
+          }
+        }
+      },
+      {
+        "arm": "hyper_talc_full",
+        "config": {
+          "adapter_type": "hyper_coeff",
+          "rank": 7,
+          "alpha": 7.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 2,
+          "hyper_hidden": 64,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": false,
+          "adapt_moe_shared": false,
+          "moe_rank": 16,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": true,
+          "router_rank": 0,
+          "mem_dim": 24,
+          "dynamic_messages": true,
+          "msg_rank": 4,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 7
+        },
+        "params": {
+          "adapter_type": "hyper_coeff",
+          "total_params": 1962805,
+          "total_mib": 7.488,
+          "by_group": {
+            "attn_basis": 1182720,
+            "hyper_net": 155029,
+            "router_bias": 6144,
+            "memory_cell": 167088,
+            "msg_refiner": 451824
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 22,
+        "grad_accum": 2,
+        "median_step_ms": 5602.4,
+        "peak_train_gib": 25.395,
+        "active_after_gib": 24.087,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 0.33802,
+            "grad_norm": 0.0656,
+            "ms": 5229.2
+          },
+          {
+            "step": 3,
+            "loss": 0.59432,
+            "grad_norm": 0.1057,
+            "ms": 5807.9
+          },
+          {
+            "step": 5,
+            "loss": 0.26945,
+            "grad_norm": 0.2682,
+            "ms": 5763.4
+          },
+          {
+            "step": 6,
+            "loss": 0.2589,
+            "grad_norm": 0.2319,
+            "ms": 5128.3
+          },
+          {
+            "step": 9,
+            "loss": 0.12373,
+            "grad_norm": 0.2134,
+            "ms": 5338.5
+          },
+          {
+            "step": 10,
+            "loss": 0.18345,
+            "grad_norm": 0.1691,
+            "ms": 5344.2
+          },
+          {
+            "step": 11,
+            "loss": 0.0908,
+            "grad_norm": 0.0839,
+            "ms": 5797.7
+          },
+          {
+            "step": 12,
+            "loss": 0.21762,
+            "grad_norm": 0.4003,
+            "ms": 5781.8
+          },
+          {
+            "step": 15,
+            "loss": 0.12993,
+            "grad_norm": 0.0994,
+            "ms": 5264.6
+          },
+          {
+            "step": 18,
+            "loss": 0.09205,
+            "grad_norm": 0.1012,
+            "ms": 5119.8
+          },
+          {
+            "step": 21,
+            "loss": 0.14476,
+            "grad_norm": 0.1981,
+            "ms": 5602.4
+          },
+          {
+            "step": 22,
+            "loss": 0.07415,
+            "grad_norm": 0.1049,
+            "ms": 5296.0
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 1.26005,
+          "ppl": 3.5256,
+          "by_domain_ce": {
+            "code": 0.464,
+            "logic": 1.7469,
+            "math": 0.9176,
+            "science": 2.1678
+          },
+          "mean_kl_vs_k3": 0.13017,
+          "top1_agree_vs_k3": 0.9067
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 2.14098,
+          "ppl": 8.5078,
+          "by_domain_ce": {
+            "astronomy": 2.313,
+            "culinary": 1.8951,
+            "economics": 1.9748,
+            "history": 2.3515,
+            "linguistics": 2.0614,
+            "music": 2.1725
+          },
+          "mean_kl_vs_k3": 0.17245,
+          "top1_agree_vs_k3": 0.8624
+        },
+        "inference": {
+          "mean_greedy_tok_s": 22.67,
+          "answers": {
+            "paris": "The user asks for the capital of France, just the city name. Need answer only city name. Ensure no extra text. France's capital is Paris. Final should be just \"",
+            "9x7": "The user wants just the number. 9*7 = 63. Need final only number. Ensure no extra text.63",
+            "math": "The user wants a concise answer. Need compute average speed for round trip. Distance 180 km each way. Time outbound = 180/60 = 3 h. Return time = 180/90 = 2"
+          }
+        }
+      }
+    ],
+    "best_arm_by_kl": "hyper_coeff_r11"
+  },
+  "adapt_k3": {
+    "base_k3": {
+      "tokens": 932,
+      "mean_ce": 1.14392,
+      "ppl": 3.1391,
+      "by_domain_ce": {
+        "code": 0.4053,
+        "logic": 1.5532,
+        "math": 0.8922,
+        "science": 1.9716
+      }
+    },
+    "base_k3_ood": {
+      "tokens": 298,
+      "mean_ce": 1.99612,
+      "ppl": 7.3605,
+      "by_domain_ce": {
+        "astronomy": 2.0661,
+        "culinary": 1.8149,
+        "economics": 1.907,
+        "history": 2.1648,
+        "linguistics": 1.928,
+        "music": 2.0378
+      }
+    },
+    "arms": [
+      {
+        "arm": "static_lora_r12",
+        "config": {
+          "adapter_type": "static",
+          "rank": 12,
+          "alpha": 12.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 3,
+          "hyper_hidden": 64,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": false,
+          "adapt_moe_shared": false,
+          "moe_rank": 16,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": false,
+          "router_rank": 0,
+          "mem_dim": 0,
+          "dynamic_messages": false,
+          "msg_rank": 16,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 11
+        },
+        "params": {
+          "adapter_type": "static",
+          "total_params": 2027520,
+          "total_mib": 7.734,
+          "by_group": {
+            "attn_static": 2027520
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 16,
+        "grad_accum": 2,
+        "median_step_ms": 7621.7,
+        "peak_train_gib": 25.318,
+        "active_after_gib": 24.087,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 1.3676,
+            "grad_norm": 0.0081,
+            "ms": 6679.0
+          },
+          {
+            "step": 2,
+            "loss": 0.95301,
+            "grad_norm": 0.0122,
+            "ms": 7644.8
+          },
+          {
+            "step": 4,
+            "loss": 1.5335,
+            "grad_norm": 0.0212,
+            "ms": 7621.7
+          },
+          {
+            "step": 5,
+            "loss": 1.11519,
+            "grad_norm": 0.0368,
+            "ms": 6816.6
+          },
+          {
+            "step": 6,
+            "loss": 0.67727,
+            "grad_norm": 0.0401,
+            "ms": 7127.8
+          },
+          {
+            "step": 8,
+            "loss": 0.64542,
+            "grad_norm": 0.0756,
+            "ms": 7004.7
+          },
+          {
+            "step": 10,
+            "loss": 0.93012,
+            "grad_norm": 0.0885,
+            "ms": 7020.8
+          },
+          {
+            "step": 12,
+            "loss": 0.80786,
+            "grad_norm": 0.1008,
+            "ms": 7703.0
+          },
+          {
+            "step": 14,
+            "loss": 0.67535,
+            "grad_norm": 0.0848,
+            "ms": 7714.7
+          },
+          {
+            "step": 16,
+            "loss": 0.9876,
+            "grad_norm": 0.1619,
+            "ms": 6080.0
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 0.96433,
+          "ppl": 2.623,
+          "by_domain_ce": {
+            "code": 0.2866,
+            "logic": 1.2672,
+            "math": 0.6953,
+            "science": 1.8432
+          }
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 1.78548,
+          "ppl": 5.9624,
+          "by_domain_ce": {
+            "astronomy": 1.6587,
+            "culinary": 1.4971,
+            "economics": 1.572,
+            "history": 2.0854,
+            "linguistics": 1.7708,
+            "music": 1.9774
+          }
+        },
+        "inference": null
+      },
+      {
+        "arm": "loop_lora_r4x3",
+        "config": {
+          "adapter_type": "loop",
+          "rank": 4,
+          "alpha": 4.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 3,
+          "hyper_hidden": 64,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": false,
+          "adapt_moe_shared": false,
+          "moe_rank": 16,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": false,
+          "router_rank": 0,
+          "mem_dim": 0,
+          "dynamic_messages": false,
+          "msg_rank": 16,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 11
+        },
+        "params": {
+          "adapter_type": "loop",
+          "total_params": 2027520,
+          "total_mib": 7.734,
+          "by_group": {
+            "attn_loop": 2027520
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 16,
+        "grad_accum": 2,
+        "median_step_ms": 8094.1,
+        "peak_train_gib": 25.31,
+        "active_after_gib": 24.092,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 1.3676,
+            "grad_norm": 0.0039,
+            "ms": 7471.2
+          },
+          {
+            "step": 2,
+            "loss": 0.95399,
+            "grad_norm": 0.0061,
+            "ms": 8097.6
+          },
+          {
+            "step": 4,
+            "loss": 1.53177,
+            "grad_norm": 0.0096,
+            "ms": 8094.1
+          },
+          {
+            "step": 5,
+            "loss": 1.11677,
+            "grad_norm": 0.014,
+            "ms": 7203.3
+          },
+          {
+            "step": 6,
+            "loss": 0.69041,
+            "grad_norm": 0.0209,
+            "ms": 7618.1
+          },
+          {
+            "step": 8,
+            "loss": 0.67822,
+            "grad_norm": 0.0323,
+            "ms": 7454.1
+          },
+          {
+            "step": 10,
+            "loss": 1.00361,
+            "grad_norm": 0.0489,
+            "ms": 7393.0
+          },
+          {
+            "step": 12,
+            "loss": 0.83678,
+            "grad_norm": 0.05,
+            "ms": 8206.0
+          },
+          {
+            "step": 14,
+            "loss": 0.78421,
+            "grad_norm": 0.0567,
+            "ms": 8135.6
+          },
+          {
+            "step": 16,
+            "loss": 1.11257,
+            "grad_norm": 0.076,
+            "ms": 6519.0
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 1.03476,
+          "ppl": 2.8144,
+          "by_domain_ce": {
+            "code": 0.3413,
+            "logic": 1.3799,
+            "math": 0.783,
+            "science": 1.8733
+          }
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 1.87115,
+          "ppl": 6.4958,
+          "by_domain_ce": {
+            "astronomy": 1.8848,
+            "culinary": 1.6662,
+            "economics": 1.7084,
+            "history": 2.0899,
+            "linguistics": 1.8601,
+            "music": 1.9254
+          }
+        },
+        "inference": null
+      },
+      {
+        "arm": "hyper_coeff_r11",
+        "config": {
+          "adapter_type": "hyper_coeff",
+          "rank": 11,
+          "alpha": 11.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 3,
+          "hyper_hidden": 64,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": false,
+          "adapt_moe_shared": false,
+          "moe_rank": 16,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": false,
+          "router_rank": 0,
+          "mem_dim": 0,
+          "dynamic_messages": false,
+          "msg_rank": 16,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 11
+        },
+        "params": {
+          "adapter_type": "hyper_coeff",
+          "total_params": 2012865,
+          "total_mib": 7.678,
+          "by_group": {
+            "attn_basis": 1858560,
+            "hyper_net": 154305
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 16,
+        "grad_accum": 2,
+        "median_step_ms": 7617.7,
+        "peak_train_gib": 25.322,
+        "active_after_gib": 24.09,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 1.3676,
+            "grad_norm": 0.0103,
+            "ms": 6731.0
+          },
+          {
+            "step": 2,
+            "loss": 0.95281,
+            "grad_norm": 0.0182,
+            "ms": 7666.5
+          },
+          {
+            "step": 4,
+            "loss": 1.54022,
+            "grad_norm": 0.0388,
+            "ms": 7617.7
+          },
+          {
+            "step": 5,
+            "loss": 1.121,
+            "grad_norm": 0.0891,
+            "ms": 6760.8
+          },
+          {
+            "step": 6,
+            "loss": 0.68826,
+            "grad_norm": 0.1156,
+            "ms": 7051.9
+          },
+          {
+            "step": 8,
+            "loss": 0.62364,
+            "grad_norm": 0.1575,
+            "ms": 6954.8
+          },
+          {
+            "step": 10,
+            "loss": 0.99148,
+            "grad_norm": 0.2267,
+            "ms": 6894.7
+          },
+          {
+            "step": 12,
+            "loss": 0.82984,
+            "grad_norm": 0.2302,
+            "ms": 7673.9
+          },
+          {
+            "step": 14,
+            "loss": 0.68219,
+            "grad_norm": 0.2999,
+            "ms": 7663.8
+          },
+          {
+            "step": 16,
+            "loss": 1.04062,
+            "grad_norm": 0.2403,
+            "ms": 6025.8
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 1.0244,
+          "ppl": 2.7854,
+          "by_domain_ce": {
+            "code": 0.2909,
+            "logic": 1.462,
+            "math": 0.677,
+            "science": 1.9064
+          }
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 1.84227,
+          "ppl": 6.3109,
+          "by_domain_ce": {
+            "astronomy": 1.6867,
+            "culinary": 1.5158,
+            "economics": 1.891,
+            "history": 2.1234,
+            "linguistics": 1.7964,
+            "music": 1.9719
+          }
+        },
+        "inference": null
+      },
+      {
+        "arm": "hyper_moe_shared",
+        "config": {
+          "adapter_type": "hyper_coeff",
+          "rank": 8,
+          "alpha": 8.0,
+          "targets": [
+            "q_proj",
+            "v_proj",
+            "o_proj"
+          ],
+          "core_only": true,
+          "core_start": 6,
+          "core_end": 18,
+          "max_passes": 3,
+          "hyper_hidden": 64,
+          "hyper_emb_dim": 32,
+          "hyper_tanh_cap": 2.0,
+          "share_basis": false,
+          "adapt_moe_shared": true,
+          "moe_rank": 9,
+          "expert_emb_dim": 16,
+          "expert_rank": 8,
+          "dynamic_router": false,
+          "router_rank": 0,
+          "mem_dim": 0,
+          "dynamic_messages": false,
+          "msg_rank": 16,
+          "dtype": "float32",
+          "base_revision": "286650951c520d657809d1893a1bcf5b47047413",
+          "seed": 11
+        },
+        "params": {
+          "adapter_type": "hyper_coeff",
+          "total_params": 2003649,
+          "total_mib": 7.643,
+          "by_group": {
+            "attn_basis": 1351680,
+            "moe_shared_basis": 497664,
+            "hyper_net": 154305
+          }
+        },
+        "step0_max_abs_diff": 0.0,
+        "steps": 16,
+        "grad_accum": 2,
+        "median_step_ms": 7636.4,
+        "peak_train_gib": 25.308,
+        "active_after_gib": 24.089,
+        "loss_curve": [
+          {
+            "step": 1,
+            "loss": 1.3676,
+            "grad_norm": 0.2906,
+            "ms": 6789.9
+          },
+          {
+            "step": 2,
+            "loss": 0.94686,
+            "grad_norm": 0.4378,
+            "ms": 7716.0
+          },
+          {
+            "step": 4,
+            "loss": 1.52073,
+            "grad_norm": 0.5925,
+            "ms": 7636.4
+          },
+          {
+            "step": 5,
+            "loss": 1.04423,
+            "grad_norm": 1.2274,
+            "ms": 6854.9
+          },
+          {
+            "step": 6,
+            "loss": 0.7019,
+            "grad_norm": 1.968,
+            "ms": 7272.4
+          },
+          {
+            "step": 8,
+            "loss": 0.61767,
+            "grad_norm": 0.8432,
+            "ms": 7126.2
+          },
+          {
+            "step": 10,
+            "loss": 0.94854,
+            "grad_norm": 1.1619,
+            "ms": 7048.7
+          },
+          {
+            "step": 12,
+            "loss": 0.74976,
+            "grad_norm": 1.0823,
+            "ms": 7782.9
+          },
+          {
+            "step": 14,
+            "loss": 0.62148,
+            "grad_norm": 0.8997,
+            "ms": 7729.5
+          },
+          {
+            "step": 16,
+            "loss": 0.94483,
+            "grad_norm": 1.9273,
+            "ms": 6134.1
+          }
+        ],
+        "val": {
+          "tokens": 932,
+          "mean_ce": 1.00494,
+          "ppl": 2.7318,
+          "by_domain_ce": {
+            "code": 0.2666,
+            "logic": 1.3839,
+            "math": 0.6353,
+            "science": 1.9733
+          }
+        },
+        "ood": {
+          "tokens": 298,
+          "mean_ce": 1.92016,
+          "ppl": 6.822,
+          "by_domain_ce": {
+            "astronomy": 1.7741,
+            "culinary": 1.7065,
+            "economics": 1.651,
+            "history": 2.1396,
+            "linguistics": 1.9618,
+            "music": 2.1331
+          }
+        },
+        "inference": null
+      }
+    ]
+  },
+  "exit_gate": {
+    "params": 147586,
+    "passes": {
+      "k1_base_agree": 0.676,
+      "k2_base_agree": 0.7983
+    },
+    "cascade_curve": [
+      {
+        "tau": 0.6,
+        "frac_k1": 0.814,
+        "frac_k2": 0.109,
+        "frac_k3": 0.076,
+        "mean_passes": 1.262,
+        "mean_visits": 27.1,
+        "est_visit_speedup": 1.769,
+        "top1_agree_vs_k3": 0.7747
+      },
+      {
+        "tau": 0.7,
+        "frac_k1": 0.781,
+        "frac_k2": 0.127,
+        "frac_k3": 0.092,
+        "mean_passes": 1.311,
+        "mean_visits": 27.7,
+        "est_visit_speedup": 1.731,
+        "top1_agree_vs_k3": 0.7908
+      },
+      {
+        "tau": 0.8,
+        "frac_k1": 0.738,
+        "frac_k2": 0.145,
+        "frac_k3": 0.117,
+        "mean_passes": 1.379,
+        "mean_visits": 28.5,
+        "est_visit_speedup": 1.682,
+        "top1_agree_vs_k3": 0.8101
+      },
+      {
+        "tau": 0.85,
+        "frac_k1": 0.716,
+        "frac_k2": 0.16,
+        "frac_k3": 0.124,
+        "mean_passes": 1.409,
+        "mean_visits": 28.9,
+        "est_visit_speedup": 1.661,
+        "top1_agree_vs_k3": 0.8144
+      },
+      {
+        "tau": 0.9,
+        "frac_k1": 0.689,
+        "frac_k2": 0.174,
+        "frac_k3": 0.137,
+        "mean_passes": 1.448,
+        "mean_visits": 29.4,
+        "est_visit_speedup": 1.634,
+        "top1_agree_vs_k3": 0.8262
+      },
+      {
+        "tau": 0.95,
+        "frac_k1": 0.653,
+        "frac_k2": 0.186,
+        "frac_k3": 0.161,
+        "mean_passes": 1.508,
+        "mean_visits": 30.1,
+        "est_visit_speedup": 1.595,
+        "top1_agree_vs_k3": 0.8444
+      }
+    ]
+  },
+  "kv_decode_verify": {
+    "mode": "fast",
+    "max_tokens": 96,
+    "prompts": [
+      "math",
+      "code",
+      "salt"
+    ],
+    "draft_target_layer_ids": [
+      5,
+      23,
+      41,
+      48
+    ],
+    "t1_fused_qkvgr_parity_best_talc_k2_kl": {
+      "rel_L2": 0.002681,
+      "max_abs": 0.15963,
+      "top1_eq": true
+    },
+    "unfolded_baseline_tok_s": {
+      "base_k3_cap0": 33.64,
+      "base_k3_cap4": 40.47,
+      "base_k2_cap0": 45.26,
+      "talc_kl_k2_cap0": 31.7,
+      "talc_full_k2_cap0": 30.65,
+      "talc_id_k3_cap0": 22.23,
+      "talc_id_k3_cap4": 32.54
+    },
+    "folded_fast": {
+      "parity": {
+        "best_talc_k2_kl": {
+          "fold_ms": 36.4,
+          "rel_L2": 0.003883,
+          "max_abs": 0.1944,
+          "top1_eq": true
+        },
+        "best_talc_k2_ce_kl": {
+          "fold_ms": 24.9,
+          "rel_L2": 0.005015,
+          "max_abs": 0.32117,
+          "top1_eq": true
+        }
+      },
+      "base_k3_cap0": {
+        "mean_tok_s": 33.82,
+        "samples": {
+          "math": {
+            "tok_s": 34.18,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user asks a classic average speed problem. Need be concise. Compute: distance each way 180 km. Time outbound = 180/60 ="
+          },
+          "code": {
+            "tok_s": 33.65,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user wants a Python function to merge two sorted lists without sorting the result again. This is a classic two-pointer "
+          },
+          "salt": {
+            "tok_s": 33.62,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user asks a simple science question: what happens to ice when salt is sprinkled on it? Need short everyday explanation."
+          }
+        }
+      },
+      "base_k3_cap4": {
+        "mean_tok_s": 41.02,
+        "samples": {
+          "math": {
+            "tok_s": 43.29,
+            "tokens": 96,
+            "accept": 2.595,
+            "text_head": "<|message_model|><|content_thinking|>The user asks a classic average speed problem. Need be concise. Compute: distance each way 180 km. Time outbound = 180/60 ="
+          },
+          "code": {
+            "tok_s": 38.8,
+            "tokens": 96,
+            "accept": 2.4,
+            "text_head": "<|message_model|><|content_thinking|>The user wants a Python function to merge two sorted lists without sorting the result again. This is a classic two-pointer "
+          },
+          "salt": {
+            "tok_s": 40.97,
+            "tokens": 96,
+            "accept": 2.462,
+            "text_head": "<|message_model|><|content_thinking|>The user asks a simple science question: what happens to ice when salt is sprinkled on it? Need short everyday explanation."
+          }
+        }
+      },
+      "base_k2_cap0": {
+        "mean_tok_s": 45.5,
+        "samples": {
+          "math": {
+            "tok_s": 45.71,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|> average speed = 2*(60 km/h)(90 km return)/(60 km/h)(90 km/km)? Wait, harmonic mean of 60 km/h and 90 km/km? Hmm.  The user's prompt has a typo"
+          },
+          "code": {
+            "tok_s": 45.37,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|> merge_two_merge_sorted_lists_without_smallest_element_of_two_lists  Python 3.  Python 3.  Python 3.  Python 3.  Python 3.  Python time limit 0"
+          },
+          "salt": {
+            "tok_s": 45.41,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|> ice sprinkled with salt: everyday explanation.  Need answer concise everyday explanation. Need answer concise. Need ensure accuracy: salt lowe"
+          }
+        }
+      },
+      "talc_kl_k2_cap0": {
+        "mean_tok_s": 42.42,
+        "samples": {
+          "math": {
+            "tok_s": 42.71,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user wants a concise answer. Need compute average speed for round trip. Total distance = 2*180 = 360 km. Time outbound "
+          },
+          "code": {
+            "tok_s": 42.27,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user wants a Python function to merge two sorted lists without sorting the result again. This is a classic merge operat"
+          },
+          "salt": {
+            "tok_s": 42.28,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user asks: \"What happens to ice when salt is sprinkled on it? Give a short everyday explanation.\"  Need answer concise "
+          }
+        }
+      },
+      "talc_full_k2_cap0": {
+        "mean_tok_s": 40.15,
+        "samples": {
+          "math": {
+            "tok_s": 40.44,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user asks: train travels 180 km at 60 km/h and returns at 90 km/h. Average speed?  Total distance = 360 km. Time outbou"
+          },
+          "code": {
+            "tok_s": 40.02,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user wants a Python function to merge two sorted lists without sorting the result again. This is a classic merge step f"
+          },
+          "salt": {
+            "tok_s": 39.99,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user asks a simple science question: what happens to ice when salt is sprinkled on it. Need answer short everyday expla"
+          }
+        }
+      },
+      "talc_static_id_k2_cap0": {
+        "mean_tok_s": 43.28,
+        "samples": {
+          "math": {
+            "tok_s": 43.92,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|> average speed = 2*(60 km/h)(90 km return)/(60 km/h)(90 km/km)? Wait, harmonic mean of 60 km/h and 90 km/km? Hmm.  The user's prompt has a typo"
+          },
+          "code": {
+            "tok_s": 43.41,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|> merge_two_merge_sorted_lists_without_smallest_element_of_two_lists  Python 3.  Python 3.  Python 3.  Python 3.  Python 3.  Python time limit 0"
+          },
+          "salt": {
+            "tok_s": 42.51,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|> ice sprinkled with salt: everyday explanation.  Need answer concise everyday explanation. Need answer concise. Need ensure accuracy: salt lowe"
+          }
+        }
+      },
+      "talc_id_k3_cap0": {
+        "mean_tok_s": 31.27,
+        "samples": {
+          "math": {
+            "tok_s": 31.56,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user asks a classic average speed problem. Need be concise. Compute: distance each way 180 km. Time outbound = 180/60 ="
+          },
+          "code": {
+            "tok_s": 31.33,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user wants a Python function to merge two sorted lists without sorting the result again. This is a classic two-pointer "
+          },
+          "salt": {
+            "tok_s": 30.93,
+            "tokens": 96,
+            "accept": 1.0,
+            "text_head": "<|message_model|><|content_thinking|>The user asks a simple science question: what happens to ice when salt is sprinkled on it? Need short everyday explanation."
+          }
+        }
+      },
+      "talc_id_k3_cap4": {
+        "mean_tok_s": 37.3,
+        "samples": {
+          "math": {
+            "tok_s": 38.32,
+            "tokens": 96,
+            "accept": 2.595,
+            "text_head": "<|message_model|><|content_thinking|>The user asks a classic average speed problem. Need be concise. Compute: distance each way 180 km. Time outbound = 180/60 ="
+          },
+          "code": {
+            "tok_s": 35.86,
+            "tokens": 96,
+            "accept": 2.4,
+            "text_head": "<|message_model|><|content_thinking|>The user wants a Python function to merge two sorted lists without sorting the result again. This is a classic two-pointer "
+          },
+          "salt": {
+            "tok_s": 37.73,
+            "tokens": 96,
+            "accept": 2.462,
+            "text_head": "<|message_model|><|content_thinking|>The user asks a simple science question: what happens to ice when salt is sprinkled on it? Need short everyday explanation."
+          }
+        }
+      }
+    },
+    "cli_adaptive12_k2_math": {
+      "mode": "adaptive@12",
+      "active_gib": 11.51,
+      "peak_gib": 12.6,
+      "tokens": 108,
+      "decode_tok_s": 31.99,
+      "answer": "72 km/h",
+      "ids_sha256": "2bfcc388b7fd5734a2f40a006aa980b68a42f4e725c1cdb06535236a38bd6174"
+    }
+  }
+}

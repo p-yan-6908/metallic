@@ -12,6 +12,7 @@ from .timing import device_info
 from .inkling import attention_kernel
 
 TARGET='thinkingmachines/Inkling-2-Mini'
+GGUF_REPO='ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF'
 PROMPTS={
     'code':'Write a Python function to merge two sorted lists without sorting the result again. Include a short test.',
     'chat':'Why is the sky blue on a clear day? Explain it to a curious teenager.',
